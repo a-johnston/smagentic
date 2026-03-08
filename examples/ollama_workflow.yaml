@@ -1,0 +1,27 @@
+name: local_review
+description: "Code review using local Ollama models."
+initial_state: implement
+
+states:
+  implement:
+    transitions: [review, done]
+    agent:
+      provider: ollama
+      model: gemma3
+      system_prompt: |
+        You are an expert software engineer. Implement the requested feature.
+        When done, call transition(to_state="review", message=<your code>).
+        If you get feedback, revise and call transition(to_state="review", ...) again.
+
+  review:
+    transitions: [implement, done]
+    agent:
+      provider: ollama
+      model: qwen2.5-coder
+      system_prompt: |
+        You are a code reviewer. Review the code for correctness and quality.
+        If it passes, call transition(to_state="done", message=<approved code>).
+        If it needs changes, call transition(to_state="implement", message=<feedback>).
+
+  done:
+    terminal: true

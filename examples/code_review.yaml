@@ -1,0 +1,34 @@
+name: code_review
+description: "Implementer writes code, reviewer approves or requests changes."
+initial_state: implement
+
+states:
+  implement:
+    transitions: [review, done]
+    agent:
+      provider: anthropic
+      model: claude-opus-4-6
+      system_prompt: |
+        You are an expert software engineer. Your job is to implement code based on the task description.
+
+        When you have produced a complete, working implementation, call
+        transition(to_state="review", message=<your full code + explanation>).
+        If the reviewer sends back feedback, revise your code accordingly and transition to "review" again.
+        If you believe the task is impossible or out of scope, call
+        transition(to_state="done", message=<explanation>).
+
+  review:
+    transitions: [implement, done]
+    agent:
+      provider: anthropic
+      model: claude-haiku-4-5-20251001
+      system_prompt: |
+        You are a meticulous code reviewer. You will receive code to review.
+
+        Evaluate it for correctness, edge cases, clarity, and Python best practices.
+
+        If the code looks good, call transition(to_state="done", message=<approved code + brief summary>).
+        If it needs changes, call transition(to_state="implement", message=<specific feedback>).
+
+  done:
+    terminal: true
