@@ -23,8 +23,13 @@ _TRANSITION_TOOL_NAME = "transition"
 
 
 def _make_transition_tool(allowed_states: list[str]) -> Tool:
-    """Build the injected transition tool for a given state's allowed targets."""
-    return Tool(
+    """Build the injected transition tool for a given state's allowed targets.
+
+    Uses model_construct to bypass registration — the transition tool is an
+    internal mechanism that varies per-state and should not be globally registered
+    in the Tool registry.
+    """
+    return Tool.model_construct(
         name=_TRANSITION_TOOL_NAME,
         description=(
             "Signal that your work in this state is complete and hand off to the next state. "
@@ -87,7 +92,6 @@ class AgentRunner:
                 system=self._config.system_prompt,
                 messages=messages,
                 tools=self._all_tools,
-                model=self._config.model,
             )
 
             messages.append(response.message)

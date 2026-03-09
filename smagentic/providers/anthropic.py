@@ -6,7 +6,9 @@ import os
 from typing import Any
 
 import anthropic
+from pydantic import PrivateAttr
 
+from smagentic.providers.base import Provider
 from smagentic.types import (
     CompletionResponse,
     ContentBlock,
@@ -18,12 +20,14 @@ from smagentic.types import (
 )
 
 
-class AnthropicProvider:
-    """Wraps the Anthropic SDK."""
+class AnthropicProvider(Provider, key="anthropic"):
+    api_key: str | None = None
 
-    def __init__(self, api_key: str | None = None) -> None:
+    _client: anthropic.AsyncAnthropic = PrivateAttr()
+
+    def model_post_init(self, __context: Any) -> None:
         self._client = anthropic.AsyncAnthropic(
-            api_key=api_key or os.environ.get("ANTHROPIC_API_KEY")
+            api_key=self.api_key or os.environ.get("ANTHROPIC_API_KEY")
         )
 
     async def complete(
@@ -32,13 +36,12 @@ class AnthropicProvider:
         system: str,
         messages: list[Message],
         tools: list[Tool],
-        model: str,
     ) -> CompletionResponse:
         sdk_messages = [_to_sdk_message(m) for m in messages]
         sdk_tools = [_to_sdk_tool(t) for t in tools]
 
         kwargs: dict[str, Any] = {
-            "model": model,
+            "model": self.model,
             "max_tokens": 8192,
             "system": system,
             "messages": sdk_messages,

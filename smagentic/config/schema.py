@@ -2,45 +2,45 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, Field
 
-
-class ToolConfig(BaseModel):
-    name: str
-    description: str
-    parameters: dict[str, Any]
-    # Dotted import path to a Python callable, e.g. "mypackage.tools.write_file"
-    handler: str
-
-
-class AgentConfig(BaseModel):
-    provider: Literal["anthropic", "ollama"] = "anthropic"
-    model: str
-    system_prompt: str
-    tools: list[ToolConfig] = Field(default_factory=list)
-    max_turns: int = 20
-    # Provider-specific options
-    provider_options: dict[str, Any] = Field(default_factory=dict)
+from smagentic.providers.base import Provider
+from smagentic.types import Tool
+from smagentic.workflow import AgentConfig
 
 
 class StateConfig(BaseModel):
     transitions: list[str] = Field(default_factory=list)
+    # AgentConfig already handles provider/tool name resolution via instance validators
     agent: AgentConfig | None = None
     terminal: bool = False
     user: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @model_validator(mode="after")
-    def check_terminal(self) -> StateConfig:
-        if not self.transitions and not self.terminal and not self.user:
-            self.terminal = True
-        return self
+    def to_state_kwargs(self) -> dict[str, Any]:
+        return {
+            "transitions": self.transitions,
+            "agent": self.agent,
+            "terminal": self.terminal,
+            "user": self.user,
+            "metadata": self.metadata,
+        }
 
 
 class WorkflowConfig(BaseModel):
     name: str
     initial_state: str
     description: str = ""
+    # providers and tools are validated first (field order matters in Pydantic v2)
+    # so that state configs can reference them by name string.
+    providers: Annotated[
+        dict[str, Provider],
+        Provider.mapping_keys_validator(separator=":"),
+    ] = Field(default_factory=dict)
+    tools: Annotated[
+        dict[str, Tool],
+        BeforeValidator(Tool.dict_key_to_id_validator),
+    ] = Field(default_factory=dict)
     states: dict[str, StateConfig]

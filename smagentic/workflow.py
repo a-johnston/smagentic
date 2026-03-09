@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import BaseModel
 
 from smagentic.providers.base import Provider
 from smagentic.types import Tool
 
 
-@dataclass
-class AgentConfig:
-    """Everything needed to run an agent in a state."""
-    provider: Provider
-    model: str
+class AgentConfig(BaseModel):
+    """Everything needed to run an agent in a state.
+
+    `provider` and `tools` accept either fully-specified objects or name strings
+    that resolve to previously registered instances:
+
+        AgentConfig(provider="implementer", tools=["write_file"], system_prompt="...")
+    """
+
+    provider: Annotated[Provider, Provider.get_instance_validator()]
     system_prompt: str
-    tools: list[Tool] = field(default_factory=list)
-    # Maximum LLM turns within a single state invocation before we error
+    tools: list[Annotated[Tool, Tool.get_instance_validator()]] = []
     max_turns: int = 20
 
 
@@ -29,15 +35,12 @@ class State:
     # If True, reaching this state ends the task successfully.
     terminal: bool = False
     # If True, execution pauses here and waits for a human to provide input.
-    # The message passed by the previous agent is shown to the user as a prompt.
-    # user states must have at least one transition and no agent.
     user: bool = False
     # Optional metadata
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.transitions and not self.terminal and not self.user:
-            # A state with no transitions and not marked terminal is implicitly terminal
             self.terminal = True
 
 
@@ -47,7 +50,6 @@ class Workflow:
     name: str
     states: dict[str, State]
     initial_state: str
-    # Optional description shown in CLI / logs
     description: str = ""
 
     def __post_init__(self) -> None:
@@ -64,8 +66,6 @@ class Workflow:
                     raise ValueError(
                         f"State '{state_name}' has transition to unknown state '{target}'"
                     )
-            # Note: agent=None with transitions is only caught at runtime (worker),
-            # not at definition time, to allow partial workflow construction in tests.
 
     def get_state(self, name: str) -> State:
         try:

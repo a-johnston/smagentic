@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+
+from pydantic import BeforeValidator, ConfigDict
+
+from smagentic.magic import RegisteredMagicModel
 
 # ---------------------------------------------------------------------------
 # Content blocks — canonical internal representation
@@ -55,13 +60,33 @@ class Message:
 # Tools
 # ---------------------------------------------------------------------------
 
-@dataclass
-class Tool:
-    """A tool available to an agent."""
+def _resolve_handler(v: Any) -> Any:
+    """Accept a dotted import path string or a plain callable."""
+    if isinstance(v, str):
+        module_path, _, attr = v.rpartition(".")
+        if not module_path:
+            raise ValueError(f"Cannot import '{v}': must be a dotted path like 'pkg.mod.fn'")
+        mod = importlib.import_module(module_path)
+        return getattr(mod, attr)
+    return v
+
+
+class Tool(RegisteredMagicModel):
+    """A tool available to an agent.
+
+    Can be defined once and referenced by name in agent configs:
+
+        Tool(name="write_file", description="...", parameters={...}, handler=my_fn)
+        # later:
+        AgentConfig(tools=["write_file"], ...)
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
     name: str
     description: str
     parameters: dict[str, Any]  # JSON Schema object
-    handler: Any  # Callable[[dict[str, Any]], str] — sync or async
+    handler: Annotated[Any, BeforeValidator(_resolve_handler)]
 
 
 # ---------------------------------------------------------------------------

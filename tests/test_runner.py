@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import PrivateAttr
 
+from smagentic.providers.base import Provider
 from smagentic.runner import Runner
 from smagentic.types import (
     CompletionResponse,
@@ -14,14 +16,23 @@ from smagentic.types import (
 from smagentic.workflow import AgentConfig, State, Workflow
 
 
-class MockProvider:
+class MockProvider(Provider, key="mock"):
     """Scripted provider: returns pre-defined responses in order."""
 
-    def __init__(self, responses: list[CompletionResponse]) -> None:
-        self._responses = iter(responses)
+    model: str = "mock"
+    _responses: list[CompletionResponse] = PrivateAttr(default_factory=list)
+    _index: int = PrivateAttr(default=0)
 
-    async def complete(self, *, system, messages, tools, model) -> CompletionResponse:
-        return next(self._responses)
+    async def complete(self, *, system, messages, tools) -> CompletionResponse:
+        r = self._responses[self._index]
+        self._index += 1
+        return r
+
+
+def make_provider(responses: list[CompletionResponse]) -> MockProvider:
+    p = MockProvider()
+    p._responses = responses
+    return p
 
 
 def make_transition_response(to_state: str, message: str, tool_id: str = "t1") -> CompletionResponse:
@@ -43,16 +54,14 @@ def make_transition_response(to_state: str, message: str, tool_id: str = "t1") -
 @pytest.mark.asyncio
 async def test_single_state_to_terminal():
     """One agent transitions directly to a terminal state."""
-    provider = MockProvider([
-        make_transition_response("done", "Here is the output"),
-    ])
+    provider = make_provider([make_transition_response("done", "Here is the output")])
     wf = Workflow(
         name="test",
         initial_state="work",
         states={
             "work": State(
                 transitions=["done"],
-                agent=AgentConfig(provider=provider, model="mock", system_prompt="Do work"),
+                agent=AgentConfig(provider=provider, system_prompt="Do work"),
             ),
             "done": State(terminal=True),
         },
@@ -68,12 +77,8 @@ async def test_single_state_to_terminal():
 @pytest.mark.asyncio
 async def test_two_agent_handoff():
     """Implementer → reviewer → done."""
-    impl_provider = MockProvider([
-        make_transition_response("review", "def foo(): return 42", tool_id="t1"),
-    ])
-    review_provider = MockProvider([
-        make_transition_response("done", "Approved: def foo(): return 42", tool_id="t2"),
-    ])
+    impl_provider = make_provider([make_transition_response("review", "def foo(): return 42", tool_id="t1")])
+    review_provider = make_provider([make_transition_response("done", "Approved: def foo(): return 42", tool_id="t2")])
 
     wf = Workflow(
         name="review",
@@ -81,11 +86,11 @@ async def test_two_agent_handoff():
         states={
             "implement": State(
                 transitions=["review", "done"],
-                agent=AgentConfig(provider=impl_provider, model="mock", system_prompt="Implement"),
+                agent=AgentConfig(provider=impl_provider, system_prompt="Implement"),
             ),
             "review": State(
                 transitions=["implement", "done"],
-                agent=AgentConfig(provider=review_provider, model="mock", system_prompt="Review"),
+                agent=AgentConfig(provider=review_provider, system_prompt="Review"),
             ),
             "done": State(terminal=True),
         },
@@ -102,11 +107,11 @@ async def test_two_agent_handoff():
 @pytest.mark.asyncio
 async def test_revision_cycle():
     """Implementer → reviewer rejects → implementer revises → reviewer approves."""
-    impl_provider = MockProvider([
+    impl_provider = make_provider([
         make_transition_response("review", "initial code", tool_id="t1"),
         make_transition_response("review", "revised code", tool_id="t3"),
     ])
-    review_provider = MockProvider([
+    review_provider = make_provider([
         make_transition_response("implement", "Please improve error handling", tool_id="t2"),
         make_transition_response("done", "Approved: revised code", tool_id="t4"),
     ])
@@ -117,11 +122,11 @@ async def test_revision_cycle():
         states={
             "implement": State(
                 transitions=["review", "done"],
-                agent=AgentConfig(provider=impl_provider, model="mock", system_prompt="Implement"),
+                agent=AgentConfig(provider=impl_provider, system_prompt="Implement"),
             ),
             "review": State(
                 transitions=["implement", "done"],
-                agent=AgentConfig(provider=review_provider, model="mock", system_prompt="Review"),
+                agent=AgentConfig(provider=review_provider, system_prompt="Review"),
             ),
             "done": State(terminal=True),
         },

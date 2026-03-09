@@ -6,7 +6,9 @@ import uuid
 from typing import Any
 
 import ollama
+from pydantic import PrivateAttr
 
+from smagentic.providers.base import Provider
 from smagentic.types import (
     CompletionResponse,
     ContentBlock,
@@ -18,11 +20,13 @@ from smagentic.types import (
 )
 
 
-class OllamaProvider:
-    """Wraps the ollama-python async client."""
+class OllamaProvider(Provider, key="ollama"):
+    host: str = "http://localhost:11434"
 
-    def __init__(self, host: str = "http://localhost:11434") -> None:
-        self._client = ollama.AsyncClient(host=host)
+    _client: ollama.AsyncClient = PrivateAttr()
+
+    def model_post_init(self, __context: Any) -> None:
+        self._client = ollama.AsyncClient(host=self.host)
 
     async def complete(
         self,
@@ -30,7 +34,6 @@ class OllamaProvider:
         system: str,
         messages: list[Message],
         tools: list[Tool],
-        model: str,
     ) -> CompletionResponse:
         ollama_messages = [{"role": "system", "content": system}]
         for msg in messages:
@@ -38,7 +41,7 @@ class OllamaProvider:
 
         ollama_tools = [_to_ollama_tool(t) for t in tools] if tools else None
 
-        kwargs: dict[str, Any] = {"model": model, "messages": ollama_messages}
+        kwargs: dict[str, Any] = {"model": self.model, "messages": ollama_messages}
         if ollama_tools:
             kwargs["tools"] = ollama_tools
 
@@ -65,11 +68,6 @@ class OllamaProvider:
 
 
 def _to_ollama_messages(msg: Message) -> list[dict[str, Any]]:
-    """Convert one internal Message to one or more ollama message dicts.
-
-    Tool results need to become separate "tool" role messages in the
-    OpenAI-style format that ollama uses.
-    """
     if isinstance(msg.content, str):
         return [{"role": msg.role, "content": msg.content}]
 

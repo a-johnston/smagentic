@@ -3,19 +3,30 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import PrivateAttr
 
+from smagentic.providers.base import Provider
 from smagentic.runner import Runner
 from smagentic.store import TaskStore
 from smagentic.types import CompletionResponse, Message, TextBlock, ToolUseBlock
 from smagentic.workflow import AgentConfig, State, Workflow
 
 
-class MockProvider:
-    def __init__(self, responses: list[CompletionResponse]) -> None:
-        self._responses = iter(responses)
+class MockProvider(Provider, key="mock_user"):
+    model: str = "mock"
+    _responses: list[CompletionResponse] = PrivateAttr(default_factory=list)
+    _index: int = PrivateAttr(default=0)
 
-    async def complete(self, *, system, messages, tools, model) -> CompletionResponse:
-        return next(self._responses)
+    async def complete(self, *, system, messages, tools) -> CompletionResponse:
+        r = self._responses[self._index]
+        self._index += 1
+        return r
+
+
+def make_provider(responses: list[CompletionResponse]) -> MockProvider:
+    p = MockProvider()
+    p._responses = responses
+    return p
 
 
 def make_transition(to_state: str, message: str, tool_id: str = "t1") -> CompletionResponse:
@@ -41,16 +52,14 @@ def tmp_store(tmp_path):
 @pytest.mark.asyncio
 async def test_agent_transitions_to_user_state(tmp_store):
     """Agent can transition to a user state; runner returns pending_input status."""
-    provider = MockProvider([
-        make_transition("clarify", "What format should the output be?"),
-    ])
+    provider = make_provider([make_transition("clarify", "What format should the output be?")])
     wf = Workflow(
         name="test",
         initial_state="implement",
         states={
             "implement": State(
                 transitions=["clarify", "done"],
-                agent=AgentConfig(provider=provider, model="mock", system_prompt="Implement"),
+                agent=AgentConfig(provider=provider, system_prompt="Implement"),
             ),
             "clarify": State(user=True, transitions=["implement"]),
             "done": State(terminal=True),
@@ -64,7 +73,6 @@ async def test_agent_transitions_to_user_state(tmp_store):
     assert result.final_state == "clarify"
     assert result.pending_prompt == "What format should the output be?"
 
-    # Task should be persisted in the store
     pending_list = tmp_store.list_pending()
     assert len(pending_list) == 1
     assert pending_list[0].task_id == result.task_id
@@ -75,74 +83,50 @@ async def test_agent_transitions_to_user_state(tmp_store):
 @pytest.mark.asyncio
 async def test_resume_from_user_state(tmp_store):
     """A task paused at a user state can be resumed with a human reply."""
-    # First run: agent asks for clarification
-    first_provider = MockProvider([
-        make_transition("clarify", "What language?", tool_id="t1"),
-    ])
-    # Second run (after resume): agent implements then transitions to done
-    second_provider = MockProvider([
-        make_transition("done", "Here is the Python implementation", tool_id="t2"),
-    ])
+    first_provider = make_provider([make_transition("clarify", "What language?", tool_id="t1")])
+    second_provider = make_provider([make_transition("done", "Here is the Python implementation", tool_id="t2")])
 
-    wf1 = Workflow(
-        name="test",
-        initial_state="implement",
-        states={
-            "implement": State(
-                transitions=["clarify", "done"],
-                agent=AgentConfig(provider=first_provider, model="mock", system_prompt="Implement"),
-            ),
-            "clarify": State(user=True, transitions=["implement"]),
-            "done": State(terminal=True),
-        },
-    )
+    def make_wf(impl_provider):
+        return Workflow(
+            name="test",
+            initial_state="implement",
+            states={
+                "implement": State(
+                    transitions=["clarify", "done"],
+                    agent=AgentConfig(provider=impl_provider, system_prompt="Implement"),
+                ),
+                "clarify": State(user=True, transitions=["implement"]),
+                "done": State(terminal=True),
+            },
+        )
 
-    async with Runner([wf1], store=tmp_store) as runner:
-        result = await runner.run(wf1, "Build something")
+    async with Runner([make_wf(first_provider)], store=tmp_store) as runner:
+        result = await runner.run(make_wf(first_provider), "Build something")
 
     assert result.status == "pending_input"
     pending = tmp_store.load(result.task_id)
 
-    # Now resume with a second workflow instance using the second provider
-    wf2 = Workflow(
-        name="test",
-        initial_state="implement",
-        states={
-            "implement": State(
-                transitions=["clarify", "done"],
-                agent=AgentConfig(provider=second_provider, model="mock", system_prompt="Implement"),
-            ),
-            "clarify": State(user=True, transitions=["implement"]),
-            "done": State(terminal=True),
-        },
-    )
-
-    async with Runner([wf2], store=tmp_store) as runner:
+    async with Runner([make_wf(second_provider)], store=tmp_store) as runner:
         future = await runner.resume(pending, message="Use Python please")
         result = await future
 
     assert result.status == "success"
     assert result.output == "Here is the Python implementation"
-    # step count continues from where it left off
     assert result.steps == 3  # implement(0) → clarify(1) → implement(2) → done(3)
-
-    # Store should be cleared
     assert not tmp_store.exists(result.task_id)
 
 
 @pytest.mark.asyncio
 async def test_resume_invalid_to_state(tmp_store):
     """Resuming with an invalid to_state raises ValueError."""
-    provider = MockProvider([
-        make_transition("clarify", "Need more info"),
-    ])
+    provider = make_provider([make_transition("clarify", "Need more info")])
     wf = Workflow(
         name="test",
         initial_state="implement",
         states={
             "implement": State(
                 transitions=["clarify"],
-                agent=AgentConfig(provider=provider, model="mock", system_prompt="Implement"),
+                agent=AgentConfig(provider=provider, system_prompt="Implement"),
             ),
             "clarify": State(user=True, transitions=["implement"]),
         },
@@ -160,8 +144,8 @@ async def test_resume_invalid_to_state(tmp_store):
 @pytest.mark.asyncio
 async def test_user_state_clears_from_store_on_resume(tmp_store):
     """The pending entry is deleted from the store when resume is called."""
-    provider = MockProvider([make_transition("wait", "Question?")])
-    after_provider = MockProvider([make_transition("done", "Final answer")])
+    provider = make_provider([make_transition("wait", "Question?")])
+    after_provider = make_provider([make_transition("done", "Final answer")])
 
     def make_wf(impl_provider):
         return Workflow(
@@ -170,7 +154,7 @@ async def test_user_state_clears_from_store_on_resume(tmp_store):
             states={
                 "implement": State(
                     transitions=["wait"],
-                    agent=AgentConfig(provider=impl_provider, model="mock", system_prompt=""),
+                    agent=AgentConfig(provider=impl_provider, system_prompt=""),
                 ),
                 "wait": State(user=True, transitions=["done"]),
                 "done": State(terminal=True),

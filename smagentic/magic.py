@@ -1,7 +1,6 @@
 import re
 from collections.abc import Mapping
 from enum import Enum, auto
-from inspect import getmodule, stack
 from typing import Any, Self, cast
 
 from pydantic import (
@@ -124,9 +123,6 @@ class MagicModel(BaseModel):
             if not hasattr(cls, discriminator):
                 cls.__annotations__[discriminator] = str
                 cls._inject_field(discriminator, str, key)
-            print(f"\nnew instance {key}:")
-            for frame in stack():
-                print(getmodule(frame.frame))
 
     @model_validator(mode="wrap")
     @classmethod
@@ -208,7 +204,7 @@ class RegisteredMagicModel(MagicModel):
             return False, new  # Fallthrough to default handling, Mode.Ignore
 
     @classmethod
-    def get_instance_validator(cls, data: Any) -> BeforeValidator:
+    def get_instance_validator(cls) -> BeforeValidator:
         def validator(data: Any) -> Any:
             if isinstance(data, str):
                 return cls.get_instance(data)
