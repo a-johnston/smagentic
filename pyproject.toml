@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "smagentic"
 version = "0.1.0"
 description = "LLM agents composed into state machine workflows"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
     "anthropic>=0.40.0",
     "ollama>=0.4.0",
@@ -33,14 +33,14 @@ asyncio_mode = "auto"
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501"]
 
 [tool.ty]
-python-version = "3.11"
+python-version = "3.14"
 
 [dependency-groups]
 dev = [
