@@ -6,9 +6,7 @@ import importlib
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
-from pydantic import BeforeValidator, ConfigDict
-
-from smagentic.magic import RegisteredMagicModel
+from pydantic import BaseModel, BeforeValidator, ConfigDict
 
 # ---------------------------------------------------------------------------
 # Content blocks — canonical internal representation
@@ -71,15 +69,8 @@ def _resolve_handler(v: Any) -> Any:
     return v
 
 
-class Tool(RegisteredMagicModel):
-    """A tool available to an agent.
-
-    Can be defined once and referenced by name in agent configs:
-
-        Tool(name="write_file", description="...", parameters={...}, handler=my_fn)
-        # later:
-        AgentConfig(tools=["write_file"], ...)
-    """
+class Tool(BaseModel):
+    """A tool available to an agent."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 

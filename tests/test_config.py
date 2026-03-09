@@ -55,4 +55,3 @@ def test_load_workflow_named_provider():
     assert agent is not None
     assert isinstance(agent.provider, AnthropicProvider)
     assert agent.provider.model == "claude-haiku-4-5-20251001"
-    assert agent.provider.name == "fast"

@@ -1,9 +1,8 @@
-from typing import Annotated
 from unittest import TestCase
 
 from pydantic import ValidationError
 
-from smagentic.magic import MagicModel, RegisteredMagicModel
+from smagentic.magic import MagicModel
 
 
 def unpack_validation_error(exc: ValidationError) -> Exception:
@@ -70,82 +69,3 @@ class MagicModelTest(TestCase):
         self.assertEqual("Tried to instantiate B with type=d", str(exc))
 
 
-class ExplicitKey(RegisteredMagicModel):
-    name: str
-
-
-class ExplicitKeyA(ExplicitKey):
-    value: int
-
-
-class ExplicitKeyB(ExplicitKey):
-    value: float
-
-
-class ImplicitKey(RegisteredMagicModel, instance_key="key"):
-    pass
-
-
-class ImplicitKeyA(ImplicitKey):
-    value: int
-
-
-class ImplicitKeyB(ImplicitKey):
-    value: float
-
-
-class ExplicitKeyCollection(MagicModel):
-    values: Annotated[dict[str, ExplicitKey], ExplicitKey.mapping_keys_validator(separator=":")]
-
-
-Mode = RegisteredMagicModel.Mode
-
-
-class RegisteredMagicModelTest(TestCase):
-    def setUp(self):
-        self.a = ExplicitKeyA(name="foo", value=1)
-        self.b = ExplicitKeyB(name="bar", value=2.5)
-
-    def test_instance_registration(self):
-        self.assertEqual(self.a, ExplicitKey.get_instance("foo"))
-        self.assertEqual(self.b, ExplicitKey.get_instance("bar"))
-        self.assertEqual(2, len(ExplicitKey.get_instances()))
-
-    def test_instance_registration_injected_key(self):
-        a = ImplicitKeyA.model_validate(dict(key="foo", value=1))
-        b = ImplicitKeyB.model_validate(dict(key="bar", value=2.5))
-        self.assertEqual(a, ImplicitKey.get_instance("foo"))
-        self.assertEqual(b, ImplicitKey.get_instance("bar"))
-        self.assertEqual(2, len(ImplicitKey.get_instances()))
-
-    def test_dict_validator_instance_key(self):
-        raw = {"values": {"foo": {"type": "a", "value": 1}, "bar": {"type": "b", "value": 2.5}}}
-        expected = ExplicitKeyCollection(values={"foo": self.a, "bar": self.b})
-        self.assertEqual(expected, ExplicitKeyCollection.model_validate(raw))
-
-    def test_dict_validator_class_and_key(self):
-        raw = {"values": {"a:foo": {"value": 1}, "b:bar": {"value": 2.5}}}
-        expected = ExplicitKeyCollection(values={"a:foo": self.a, "b:bar": self.b})
-        self.assertEqual(expected, ExplicitKeyCollection.model_validate(raw))
-
-    def test_mode_resolution_equal_value(self):
-        other_a = ExplicitKeyA(name="foo", value=1)
-        self.assertEqual(self.a, other_a)
-        self.assertTrue(other_a is not self.a)
-
-        self.assertEqual((False, other_a), Mode.Ignore._resolve(other_a, self.a))
-        self.assertEqual((True, other_a), Mode.Replace._resolve(other_a, self.a))
-        self.assertEqual((False, self.a), Mode.Intern._resolve(other_a, self.a))
-        self.assertEqual((True, other_a), Mode.Update._resolve(other_a, self.a))
-        self.assertEqual((False, None), Mode.Error._resolve(other_a, self.a))
-
-    def test_mode_resolution_unequal_value(self):
-        other_a = ExplicitKeyA(name="foo", value=1)
-        other_a.value = 2
-        self.assertNotEqual(self.a, other_a)
-
-        for mode in [Mode.Ignore, Mode.Replace, Mode.Intern, Mode.Error]:
-            self.assertEqual((False, None), mode._resolve(other_a, self.a))
-        self.assertEqual(
-            (True, other_a), RegisteredMagicModel.Mode.Update._resolve(other_a, self.a)
-        )

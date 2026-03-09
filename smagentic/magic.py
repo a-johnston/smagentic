@@ -1,28 +1,21 @@
 import re
-from collections.abc import Mapping
-from enum import Enum, auto
-from typing import Any, Self, cast
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
-    BeforeValidator,
     Field,
     ValidatorFunctionWrapHandler,
     model_validator,
 )
 from pydantic_core import PydanticUndefinedType
 
-__all__ = ["MagicModel", "RegisteredMagicModel"]
+__all__ = ["MagicModel"]
 
 SUBCLS_ATTR = "_subclass_map_"
-INSTANCE_REG = "_instances_"
 DEFAULT_ATTR = "_default_"
 ABSTRACT_ATTR = "_abstract_"
-MODE_ATTR = "_mode_"
 CLASS_DISCRIMINATOR_ATTR = "_key_"
-INSTANCE_DISCRIMINATOR_ATTR = "_instance_key_"
 DEFAULT_CLASS_DISCRIMINATOR = "type"
-DEFAULT_INSTANCE_DISCRIMINATOR = "name"
 
 
 def to_snake(s: str) -> str:
@@ -159,147 +152,3 @@ class MagicModel(BaseModel):
 
     def model_dump_json(self, **kwargs) -> str:
         return super().model_dump_json(serialize_as_any=True, **kwargs)
-
-
-class RegisteredMagicModel(MagicModel):
-    """Variant of MagicModel which registers named instances for a given base class. By default, the field 'name' is
-    used as the registration key but this can be overridden by providing instance_key while defining the base model.
-
-    If two instances are registered with the same key, the behavior is determined by the Mode flag."""
-
-    class Mode(Enum):
-        """Determines how to handle the case of a shared registration key between two instances. If the two instances
-        are not equal, every mode besides Update will raise an error."""
-
-        Ignore = auto()
-        """Default. The new instance will be returned but not registered into the map."""
-
-        Replace = auto()
-        """The new instance will replace the old instance in the registration map and be returned."""
-
-        Intern = auto()
-        """The new instance will not be registered into the map. With model_validate, the existing instance is returned."""
-
-        Update = auto()
-        """Same as Replace but no error is raised if the values are not equal."""
-
-        Error = auto()
-        """Always error if two keys attempt to be registered."""
-
-        def _resolve[T: RegisteredMagicModel](self, new: T, old: T | None) -> tuple[bool, T | None]:
-            """Given two instances, returns a tuple indicating if the new value should be registered and which
-            instance to return. Returns None instead of an instance if the resolution is rejected by the mode."""
-            if old is None:
-                return True, new
-            if self == RegisteredMagicModel.Mode.Error:
-                return False, None
-            if self == RegisteredMagicModel.Mode.Update:
-                return True, new
-            if new != old:
-                return False, None
-            if self == RegisteredMagicModel.Mode.Intern:
-                return False, old
-            if self == RegisteredMagicModel.Mode.Replace:
-                return True, new
-            return False, new  # Fallthrough to default handling, Mode.Ignore
-
-    @classmethod
-    def get_instance_validator(cls) -> BeforeValidator:
-        def validator(data: Any) -> Any:
-            if isinstance(data, str):
-                return cls.get_instance(data)
-            return data
-
-        return BeforeValidator(validator)
-
-    @classmethod
-    def mapping_keys_validator[T: Mapping[str, Any]](
-        cls, separator: str | None = None, *, full_name: bool = False, force: bool = False
-    ) -> BeforeValidator:
-        """
-        Creates a pydantic before-validator for fields mapping a string to a RegisteredMagicModel subclass which
-        allows the mapping key to be used for registering the instance and optionally also for indicating the type.
-
-        This only affects raw dictionary data and not instantiated models. When using the key to determine type, the
-        expected format is class_key{separator}instance_key. For example with separator=':', ollama:foobar would use
-        the data class corresponding to 'ollama' and register the instance with key 'foobar'. If either the class or
-        instance key are already present in the dictionary and their value does not match what was derived from the
-        key, a ValueError is raised. If force=True is provided, the error is not raised and the key values are used.
-        """
-
-        def checked_set(d: dict, key: str, value: Any) -> None:
-            if (existing := d.get(key, value)) and existing != value:
-                raise ValueError(f"{key}={value} conflicts with existing value {existing}")
-            d[key] = value
-
-        def validator(data: T) -> T:
-            for key, value in data.items():
-                if isinstance(value, dict):
-                    if separator and separator in key:
-                        kind, new_key = key.split(separator, 1)
-                        key = key if full_name else new_key
-                        checked_set(value, cls.get_class_discriminator(), kind)
-                    checked_set(value, cls.get_instance_discriminator(), key)
-            return data
-
-        return BeforeValidator(validator)
-
-    @classmethod
-    def dict_key_to_id_validator[T: Mapping[str, Any]](cls, data: T) -> T:
-        """Before-validator for pydantic fields mapping a string to a RegisteredMagicModel subclass."""
-        attr = cls.get_instance_discriminator()
-        for key, value in data.items():
-            if isinstance(value, dict):
-                if (existing := value.get(attr, key)) and existing != key:
-                    raise ValueError(f"Key {key} conflicts with existing value {existing}")
-                value[attr] = key
-        return data
-
-    @classmethod
-    def get_instances(cls) -> dict[str, Self]:
-        return getattr(cls, INSTANCE_REG)
-
-    @classmethod
-    def get_instance(cls, key: str) -> Self:
-        return cls.get_instances()[key]
-
-    @classmethod
-    def get_meta_model(cls) -> type[MagicModel]:
-        # XXX: This is called as part of __init_subclass__ at which point the class exists but
-        # hasn't been assigned to its name within the module.
-        return cast(type[MagicModel], cls.mro()[-len(MagicModel.mro()) - 1])
-
-    @classmethod
-    def get_instance_discriminator(cls) -> str:
-        return getattr(cls, INSTANCE_DISCRIMINATOR_ATTR)
-
-    def get_instance_key(self) -> str:
-        return getattr(self, self.get_instance_discriminator())
-
-    @model_validator(mode="after")
-    def _register_instance(self) -> Self:
-        instances = self.get_instances()
-        key = self.get_instance_key()
-        store, ret = self._get_reg_mode()._resolve(self, instances.get(key))
-        if ret is None:
-            raise ValueError(f"Name {key} already registered on {self.get_base_model()}")
-        if store:
-            instances[key] = self
-        return ret
-
-    @classmethod
-    def _get_reg_mode(cls) -> Mode:
-        return getattr(cls, MODE_ATTR)
-
-    def __init_subclass__(
-        cls, /, instance_key: str = "", mode: Mode = Mode.Ignore, **kwargs
-    ) -> None:
-        super().__init_subclass__(**kwargs)
-        if cls == cls.get_base_model():
-            instance_key = instance_key or DEFAULT_INSTANCE_DISCRIMINATOR
-            setattr(cls, INSTANCE_REG, {})
-            setattr(cls, INSTANCE_DISCRIMINATOR_ATTR, instance_key)
-            setattr(cls, MODE_ATTR, mode)
-            # Optionally inject field but defer to user definition
-            if instance_key not in cls.__annotations__:
-                cls._inject_field(instance_key, str)

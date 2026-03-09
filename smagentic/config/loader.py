@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from smagentic.config.schema import WorkflowConfig
+from smagentic.config.schema import WorkflowConfig, preprocess_providers, preprocess_tools
+from smagentic.providers.base import Provider
+from smagentic.types import Tool
 from smagentic.workflow import State, Workflow
 
 
@@ -23,10 +25,22 @@ def load_workflow_file(path: str | Path) -> tuple[Workflow, dict[str, Any]]:
 def load_workflow(data: dict[str, Any]) -> Workflow:
     """Load a Workflow from a plain dict (already parsed from YAML/TOML).
 
-    Top-level `providers` and `tools` blocks are validated first, registering
-    their instances so that state configs can reference them by name string.
+    Providers and tools are parsed first and passed as Pydantic validation
+    context so that state configs can reference them by name string.
     """
-    cfg = WorkflowConfig.model_validate(data)
+    # Step 1: parse providers and tools to build the context for name resolution
+    providers: dict[str, Provider] = {
+        name: Provider.model_validate(spec)
+        for name, spec in preprocess_providers(data.get("providers", {})).items()
+    }
+    tools: dict[str, Tool] = {
+        name: Tool.model_validate(spec)
+        for name, spec in preprocess_tools(data.get("tools", {})).items()
+    }
+
+    # Step 2: validate the full config, passing context so AgentConfig field
+    # validators can resolve provider/tool name strings to instances
+    cfg = WorkflowConfig.model_validate(data, context={"providers": providers, "tools": tools})
 
     states = {
         name: State(**state_cfg.to_state_kwargs())
