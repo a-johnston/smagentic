@@ -33,7 +33,8 @@ If it needs changes, call transition(to_state="implement", message=<your specifi
 
 
 def build_workflow() -> Workflow:
-    provider = AnthropicProvider()  # reads ANTHROPIC_API_KEY from env
+    implementer_provider = AnthropicProvider(model="claude-opus-4-6")
+    reviewer_provider = AnthropicProvider(model="claude-haiku-4-5-20251001")
 
     return Workflow(
         name="code_review",
@@ -43,16 +44,14 @@ def build_workflow() -> Workflow:
             "implement": State(
                 transitions=["review", "done"],
                 agent=AgentConfig(
-                    provider=provider,
-                    model="claude-opus-4-6",
+                    provider=implementer_provider,
                     system_prompt=IMPLEMENTER_PROMPT,
                 ),
             ),
             "review": State(
                 transitions=["implement", "done"],
                 agent=AgentConfig(
-                    provider=provider,
-                    model="claude-haiku-4-5-20251001",
+                    provider=reviewer_provider,
                     system_prompt=REVIEWER_PROMPT,
                 ),
             ),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -328,7 +329,7 @@ class Runner:
         future = await self.submit(workflow, message, context)
         return await future
 
-    async def events(self) -> asyncio.AsyncIterator[StepEvent]:
+    async def events(self) -> AsyncIterator[StepEvent]:
         """Async iterator over step events (for observability)."""
         while True:
             yield await self._events.get()

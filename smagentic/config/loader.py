@@ -58,9 +58,9 @@ def load_workflow(data: dict[str, Any]) -> Workflow:
 def _read_file(path: Path) -> dict[str, Any]:
     suffix = path.suffix.lower()
     if suffix in {".yaml", ".yml"}:
-        import yaml  # type: ignore[import-untyped]
-        return yaml.safe_load(path.read_text())  # type: ignore[no-any-return]
+        import yaml
+        return yaml.safe_load(path.read_text())
     if suffix == ".toml":
         import tomllib
-        return tomllib.loads(path.read_text())  # type: ignore[no-any-return]
+        return tomllib.loads(path.read_text())
     raise ValueError(f"Unsupported config format: {suffix} (expected .yaml, .yml, or .toml)")

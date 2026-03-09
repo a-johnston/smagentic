@@ -16,12 +16,6 @@ dependencies = [
     "rich>=13.0.0",
 ]
 
-[project.optional-dependencies]
-dev = [
-    "pytest>=8.0.0",
-    "pytest-asyncio>=0.23.0",
-]
-
 [project.scripts]
 smagentic = "smagentic.cli.main:app"
 
@@ -39,10 +33,13 @@ target-version = "py314"
 select = ["E", "F", "I", "UP", "B", "SIM"]
 ignore = ["E501"]
 
-[tool.ty]
+[tool.ty.environment]
 python-version = "3.14"
 
 [dependency-groups]
 dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
     "ruff>=0.15.5",
+    "ty>=0.0.21",
 ]

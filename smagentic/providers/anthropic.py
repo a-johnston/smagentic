@@ -49,14 +49,14 @@ class AnthropicProvider(Provider, key="anthropic"):
         if sdk_tools:
             kwargs["tools"] = sdk_tools
 
-        response = await self._client.messages.create(**kwargs)  # type: ignore[arg-type]
+        response = await self._client.messages.create(**kwargs)
 
         content: list[ContentBlock] = []
         for block in response.content:
             if block.type == "text":
                 content.append(TextBlock(text=block.text))
             elif block.type == "tool_use":
-                content.append(ToolUseBlock(id=block.id, name=block.name, input=dict(block.input)))  # type: ignore[arg-type]
+                content.append(ToolUseBlock(id=block.id, name=block.name, input=dict(block.input)))
 
         return CompletionResponse(
             message=Message(role="assistant", content=content),
