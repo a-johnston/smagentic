@@ -5,7 +5,65 @@
 
 ## Overview
 
-Introduce a pluggable `Workflow` abstraction so the `Runner` delegates all routing decisions to the workflow type. Refactor `Agent` out of the runner as a standalone class. Add `MethodState` as an FSM-specific state type. Design the workflow interface to be forward-compatible with parallel sub-workflow execution.
+Introduce a pluggable `Workflow` abstraction so the `Runner` delegates all routing decisions to the workflow type. Extract `Agent` from the runner as a standalone class. Add `MethodState` as an FSM-specific state type. Rename the existing concrete `Workflow` dataclass to `StateMachineWorkflow`. Design the workflow interface to be forward-compatible with parallel sub-workflow execution.
+
+## Existing types
+
+Unchanged: `Tool`, `Provider`, `FileAccess`, `TaskContext`, `StateTask` (internal), `TaskResult`, `MagicModel`, `TaskStore`.
+
+Changed:
+- **`AgentConfig`**: remove `max_turns` and `file_access` (both move to `AgentState`)
+- **`PendingTask`**: replace `transitions: list[str]` with `next_state: str` (single fixed transition, matching `UserState.next_state`)
+- **`Workflow`** → renamed to **`StateMachineWorkflow`** (see Migration section)
+
+## Migration: `Workflow` rename
+
+The existing `Workflow` dataclass is **renamed to `StateMachineWorkflow`** and becomes a concrete subclass of the new abstract `Workflow` base. All call sites that construct `Workflow(...)` are updated to `StateMachineWorkflow(...)`.
+
+## New types
+
+### `StateResult`
+
+Per-state completion record. Distinct from `TaskResult` (which is the final whole-task output).
+
+```python
+@dataclass
+class StateResult:
+    state_name: str
+    output: str                          # text emitted by the state
+    payload: dict[str, Any] = field(default_factory=dict)
+    error: Exception | None = None
+```
+
+`AgentState` sets `payload = {"to_state": ..., "transition_message": ...}`.
+`MethodState` sets `payload = {}` on success; `to_state` is read from the state registry, not carried here.
+
+### `SubWorkflow`
+
+```python
+@dataclass
+class SubWorkflow:
+    node_id: str
+    workflow: Workflow
+    message: str
+    context: dict[str, Any] = field(default_factory=dict)
+    # context seeds the sub-task's StateTask.context
+```
+
+### `NextAction`
+
+```python
+@dataclass
+class NextAction:
+    state: str | None                        # None = terminal
+    message: str = ""
+    context_updates: dict[str, Any] = field(default_factory=dict)
+    # merged into StateTask.context; does not affect ContextVar
+    park: bool = False
+    # True = pause for human input; runner emits pending_input result
+    spawn: list[SubWorkflow] = field(default_factory=list)
+    # always empty in this iteration; present for interface stability
+```
 
 ## Architecture
 
@@ -13,39 +71,62 @@ Introduce a pluggable `Workflow` abstraction so the `Runner` delegates all routi
 
 | Component | Owns |
 |---|---|
-| `Agent` | Message history, one completion + tool resolution pass |
-| `AgentState` | Turn limit, transition tool, detecting "job done" |
-| `MethodState` | Arbitrary Python execution, configurable error routing |
-| `Workflow` (abstract) | `setup()` hook, `next(results) -> NextAction` routing |
-| `StateMachineWorkflow` | FSM transition logic, state type dispatch |
-| `Runner` | Dependency-aware scheduling ("what to run", not "how") |
+| `Agent` | Message history, one LLM completion + tool resolution pass. No turn limit. |
+| `AgentState` | Turn loop, turn limit, transition tool, file_access |
+| `MethodState` | Arbitrary Python execution, configurable error routing, file_access |
+| `UserState` | Pause point; single fixed outgoing transition |
+| `Workflow` (abstract) | `setup()` hook, `next()` routing, `get_state()` lookup |
+| `StateMachineWorkflow` | FSM state registry, state type dispatch, transition resolution |
+| `Worker` | Sets `ContextVar` (with token-based reset) before each `state.execute()` |
+| `Runner` | Scheduling, `workflow.setup()`, `workflow.next()`, resume handling |
 
 ### `Agent` (generic)
 
-Extracted from the current runner/worker. Owns:
-- Message history for a single task execution
-- One round of LLM completion + tool call resolution
-- No turn limit — callers drive the loop
-
-The agent is not FSM-aware. It accepts a system prompt, a set of tools, and a message; it returns a completion result.
+Owns:
+- Message history for a single execution thread
+- One pass: `Provider.complete()` + tool call processing
+- No turn limit — `AgentState` drives the loop
 
 ### `AgentState` (FSM-specific)
 
-Wraps `Agent`. Owns:
-- Turn limit (better placed here than in the runner — `AgentState` knows whether the agent called the transition tool vs. made ordinary tool calls)
-- The transition tool definition
-- Detecting completion (transition tool invoked) vs. continuation (more tool calls needed)
+Fields:
+- `agent_config: AgentConfig` (provider, system prompt, tools)
+- `turn_limit: int = 20`
+- `file_access: FileAccess = FileAccess.NONE`
 
-Returns a typed result that `StateMachineWorkflow.next()` can route from.
+`execute(state_name: str, task: StateTask) -> StateResult`:
+- Loops over `Agent` until transition tool fires or `turn_limit` reached
+- Transition tool is injected alongside user tools
+- On success: `StateResult(state_name=state_name, output=transition_msg, payload={"to_state":..., "transition_message":...})`
+- On turn limit: raises (task failure; no `error_state` escape — deferred)
 
 ### `MethodState` (FSM-specific)
 
-Runs an arbitrary Python callable within the task context. Fields:
-- `fn: Callable[[StateTask], str]` — receives the current task, returns the outgoing message
-- `to_state: str` — transition target on success
-- `error_state: str | None = None` — transition target on exception; if `None`, the exception propagates
+Fields:
+- `fn: Callable[[], str]` — no arguments; uses `get_task_context()` / `get_scratch_dir()`
+- `to_state: str`
+- `error_state: str | None = None`
+- `file_access: FileAccess = FileAccess.NONE`
 
-`MethodState` has access to the task `ContextVar` (scratch dir, file access) like any other state.
+`execute(state_name: str, task: StateTask) -> StateResult`:
+- Worker has already set the `ContextVar`; `execute()` calls `fn()` directly
+- The `task` argument provides `state_name` and `task_id` for the `StateResult`; `StateTask` is an internal type used only at this boundary
+- On success: `StateResult(state_name=state_name, output=fn_return, payload={})`
+- On exception: if `error_state` set, `StateResult(..., error=exc)`; else re-raise
+
+### `UserState` (FSM-specific)
+
+Fields:
+- `next_state: str` — the single fixed outgoing transition (set in config)
+- `prompt: str = ""` — question/prompt shown to the user
+- `file_access: FileAccess = FileAccess.NONE`
+
+`execute(state_name: str, task: StateTask) -> StateResult`:
+- Returns immediately with `StateResult(state_name=state_name, output=self.prompt)`
+- `StateMachineWorkflow.next()` returns `NextAction(state=self.next_state, message=self.prompt, park=True)` for this result
+- Runner sees `park=True`, stores a `PendingTask(next_state=next_state, ...)`, emits `pending_input` status
+
+**Resume:** `Runner.resume(pending: PendingTask, message: str)` (signature unchanged) constructs a new `StateTask` at `pending.next_state` with the user's message and re-enqueues it directly, bypassing `workflow.next()`.
 
 ### `Workflow` (abstract base)
 
@@ -55,61 +136,44 @@ class Workflow(MagicModel, abstract=True):
     description: str = ""
 
     def setup(self, task_id: str, scratch_base: Path) -> Path:
-        """Create and return the scratch directory for this task."""
+        """Create and return the scratch directory. Called by Runner.submit()."""
         scratch_dir = scratch_base / task_id
         scratch_dir.mkdir(parents=True, exist_ok=True)
         return scratch_dir
 
     @abstractmethod
-    def next(self, results: dict[str, TaskResult]) -> NextAction:
-        """Given completed results, return the next action."""
+    def next(self, results: dict[str, StateResult]) -> NextAction:
+        """Route to the next state given completed results.
+
+        The key `"__root__"` is reserved for the bootstrap call (before any
+        state has executed). All Workflow implementations must handle it.
+        No real state may be named `"__root__"` — validated at construction.
+        """
         ...
+
+    @abstractmethod
+    def get_state(self, name: str) -> AgentState | MethodState | UserState: ...
 ```
 
-`MagicModel` provides `{"type": "state_machine"}` → `StateMachineWorkflow` dispatch for config loading.
-
-The base class `setup()` handles scratch directory creation. Subclasses may override to add additional setup (e.g. git worktree init).
-
-### `NextAction`
-
-```python
-@dataclass
-class SubWorkflow:
-    node_id: str               # unique identifier within parent task
-    workflow: Workflow
-    message: str
-    context: dict[str, Any] = field(default_factory=dict)
-
-@dataclass
-class NextAction:
-    state: str | None                        # None = terminal
-    message: str = ""
-    context_updates: dict[str, Any] = field(default_factory=dict)
-    spawn: list[SubWorkflow] = field(default_factory=list)
-```
-
-`state: None` signals task completion. `spawn` carries sub-workflows to execute before the next state is entered. For now `spawn` is always empty; the field exists to make the interface forward-compatible with parallel fan-out without a breaking change.
-
-### `Workflow.next` signature
-
-```python
-def next(self, results: dict[str, TaskResult]) -> NextAction:
-```
-
-`results` maps node identifiers to completed `TaskResult` objects. On initial dispatch, the runner passes `{"__root__": initial_task_result}`. After sub-workflows complete, the runner re-calls `next` with `{node_id: result, ...}` for all spawned sub-workflows. The workflow never sees scheduling infrastructure — it only sees a dict of completed results.
-
-This is forward-compatible: adding parallel sub-workflows requires no change to the `Workflow` interface, only to the runner's scheduling logic.
+`Runner.submit()` calls `workflow.setup()` and removes its direct `mkdir` call.
 
 ### `StateMachineWorkflow`
 
-Implements `next()` by inspecting the completed result's state type:
+Renamed from the current `Workflow` dataclass. New concrete fields and methods:
 
-- **`AgentState` result**: reads the transition tool output from the completion, resolves `to_state`, returns `NextAction(state=to_state, message=...)`
-- **`MethodState` result (success)**: returns `NextAction(state=to_state, message=...)`
-- **`MethodState` result (error)**: returns `NextAction(state=error_state, message=error_repr)` if `error_state` is set; otherwise propagates the exception
-- **`UserState`**: runner parks the task until external input is provided (no change from current behavior)
+`get_state(name: str)` — looks up and returns the state object from the registry. Raises `ValueError` for unknown names.
 
-States use `MagicModel` type dispatch:
+`next(results)` routing:
+
+- **Bootstrap (`"__root__"` key)**: `NextAction(state=self.initial_state, message=result.output)`
+- **`AgentState` result**: reads `payload["to_state"]`; verifies via `get_state(to_state)` that it exists; if target is terminal, returns `NextAction(state=None, message=...)`; otherwise `NextAction(state=to_state, message=payload["transition_message"])`
+- **`MethodState` success**: calls `get_state(result.state_name)` to get the `MethodState` config and reads `to_state`; applies same terminal check as above
+- **`MethodState` error** (`result.error is not None`): reads `error_state` from config via `get_state(result.state_name)`. `error_state` is always set here (because `execute()` only returns a `StateResult` when `error_state` is set; when `error_state` is `None`, `execute()` re-raises directly and `next()` is never called). Returns `NextAction(state=error_state, message=repr(result.error))`.
+- **`UserState` result**: calls `get_state(result.state_name)` to read `next_state`; returns `NextAction(state=next_state, message=result.output, park=True)`
+
+**Terminal detection:** a state is terminal if `StateMachineWorkflow.states[name].terminal` is `True` (preserving the current `State.terminal` field). `StateMachineWorkflow.next()` never returns a state name for a terminal state — it returns `NextAction(state=None)` instead. The runner checks `action.state is None` to detect task completion.
+
+State type dispatch:
 
 ```python
 {"type": "agent"}   -> AgentState
@@ -117,55 +181,73 @@ States use `MagicModel` type dispatch:
 {"type": "user"}    -> UserState
 ```
 
-### `Runner` (revised role)
+### `Worker` (ContextVar ownership)
 
-The runner becomes a dependency-aware scheduler:
+`Worker` is the sole setter of the `ContextVar`. Before calling `state.execute()`:
 
-1. Receives a `NextAction` from `workflow.next()`
-2. If `spawn` is empty: execute the indicated state immediately
-3. If `spawn` is non-empty: enqueue each sub-workflow, park the parent task, re-call `workflow.next()` with all sub-results once they complete
+```python
+token = _current.set(TaskContext(task_id=..., scratch_dir=..., file_access=state.file_access))
+try:
+    result = await state.execute(state_name, task)
+finally:
+    _current.reset(token)
+```
 
-For this iteration, `spawn` is always empty. The runner's internal structure changes (it no longer owns agent execution logic directly), but its external API (`Runner.run()`, `Runner.submit()`) is unchanged.
+Token-based reset ensures no context leaks between sequential state executions on the same coroutine. State objects never call `_set_context` themselves.
+
+### `Runner` — changed behaviors
+
+External API (`run()`, `submit()`, `resume()`, async context manager) is unchanged.
+
+Internal changes:
+- `submit()` delegates scratch dir creation to `workflow.setup()`
+- `Worker._process()` calls `workflow.next()` for initial dispatch and subsequent transitions
+- `Worker._process()` calls `workflow.get_state(name)` to obtain the state object, then `state.execute(state_name, task)`
+- `Worker._process()` no longer contains agent execution logic
+- `StepEvent` continues to be emitted after each state execution; exact new fields (`state_type`, etc.) left to implementation
 
 ## Parallelism design note
 
-The `next(results: dict[str, TaskResult])` + `spawn: list[SubWorkflow]` shape intentionally encodes a one-to-many / many-to-one execution graph. A workflow config expresses this as two states:
+`next(results: dict[str, StateResult])` + `NextAction.spawn` encodes a one-to-many / many-to-one execution graph without coupling to a specific workflow style:
 
-- **Pre-state**: sets up and spawns sub-workflows (returns `NextAction` with `spawn` populated)
-- **Post-state**: receives all sub-results, processes them, optionally loops back to pre-state
+- **Pre-state**: returns `NextAction(spawn=[SubWorkflow(...), ...])` to fan out
+- **Post-state**: receives `results` keyed by `node_id`, processes them, optionally loops back
 
-This avoids coupling the interface to any particular workflow style. The "awkward" tree→FSM reduction for fan-out/fan-in is handled by smagentic infrastructure, not user config.
-
-Actual parallel scheduling (topological ordering, concurrent execution) is deferred to a future spec.
+Actual parallel scheduling is deferred to a future spec.
 
 ## Data flow
 
 ```
 Runner.run(workflow, message)
   → workflow.setup(task_id, scratch_base) → scratch_dir
-  → Runner enqueues initial StateTask
+  → enqueue initial StateTask
   → Worker dequeues StateTask
-      → workflow.next({"__root__": initial}) → NextAction
-      → if NextAction.spawn: enqueue sub-workflows, park
-      → else: execute state (AgentState / MethodState / UserState)
-          → set ContextVar (task_id, scratch_dir, file_access)
-          → run Agent loop (AgentState) or callable (MethodState)
-          → produce TaskResult
-      → workflow.next({node_id: result}) → NextAction
-      → repeat until NextAction.state is None
-  → return TaskResult
+      → bootstrap = StateResult(state_name="__root__", output=message)
+      → workflow.next({"__root__": bootstrap}) → NextAction(state="work", ...)
+      → state = workflow.get_state("work")
+      → Worker sets ContextVar(task_id, scratch_dir, file_access=state.file_access)
+      → state.execute("work", task) → StateResult(state_name="work", payload={"to_state":"done",...})
+      → Worker resets ContextVar token
+      → workflow.next({"work": state_result}) → NextAction(state=None, ...)  # "done" is terminal
+      → return TaskResult
 ```
 
 ## Error handling
 
-- `MethodState` exceptions route to `error_state` if configured, otherwise propagate to the runner as task failure
-- `AgentState` turn limit exceeded: treated as a task error (no silent swallowing)
-- Unknown `to_state` in transition: `ValueError` at workflow validation time (existing behavior)
+| Scenario | Outcome |
+|---|---|
+| `MethodState` exception + `error_state` set | Route to `error_state`, `repr(error)` as message |
+| `MethodState` exception + no `error_state` | Task failure |
+| `AgentState` turn limit exceeded | Task failure (no `error_state` escape, deferred) |
+| Unknown `to_state` at runtime | `ValueError` from `StateMachineWorkflow.next()` |
+| Unknown state type in config | `MagicModel` dispatch raises at validation time |
 
 ## What is not in scope
 
 - Parallel sub-workflow scheduling (deferred)
 - `MethodState` back-connection to calling state (deferred)
+- `AgentState` `error_state` escape (deferred; intentional asymmetry with `MethodState`)
+- `StepEvent` new fields — exact design left to implementation
 - Template values in config for dynamic transitions (deferred)
 - Git worktree integration (separate spec)
 - Streaming (separate spec)
