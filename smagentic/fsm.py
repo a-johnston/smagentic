@@ -9,61 +9,17 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ValidationInfo, field_validator
-
 from smagentic.actions import StateResult
-from smagentic.agent import Agent, _make_transition_tool
+from smagentic.agent import Agent, _make_transition_tool, _TRANSITION_TOOL_NAME
 from smagentic.context import FileAccess
 from smagentic.magic import MagicModel
-from smagentic.providers.base import Provider
 from smagentic.queue import StateTask
-from smagentic.types import Message, Tool
+from smagentic.types import Message, Tool, ToolUseBlock
+from smagentic.workflow import AgentConfig
 
 log = logging.getLogger(__name__)
-
-_TRANSITION_TOOL_NAME = "transition"
-
-
-# ---------------------------------------------------------------------------
-# AgentConfig (moved from workflow.py, fields updated)
-# ---------------------------------------------------------------------------
-
-class AgentConfig(BaseModel):
-    """Provider + prompt + tools for a single agent execution."""
-
-    provider: Provider
-    system_prompt: str
-    tools: list[Tool] = []
-
-    @field_validator("provider", mode="before")
-    @classmethod
-    def _resolve_provider(cls, v: Any, info: ValidationInfo) -> Any:
-        if isinstance(v, str):
-            providers: dict[str, Provider] = (info.context or {}).get("providers", {})
-            if v not in providers:
-                raise ValueError(f"Unknown provider '{v}'. Available: {list(providers)}")
-            return providers[v]
-        return v
-
-    @field_validator("tools", mode="before")
-    @classmethod
-    def _resolve_tools(cls, v: Any, info: ValidationInfo) -> Any:
-        if not isinstance(v, list):
-            return v
-        ctx_tools: dict[str, Tool] = (info.context or {}).get("tools", {})
-        resolved = []
-        for item in v:
-            if isinstance(item, str):
-                if item not in ctx_tools:
-                    raise ValueError(f"Unknown tool '{item}'. Available: {list(ctx_tools)}")
-                resolved.append(ctx_tools[item])
-            else:
-                resolved.append(item)
-        return resolved
 
 
 # ---------------------------------------------------------------------------
@@ -166,7 +122,6 @@ class AgentState(MagicModel, key="agent"):
         )
 
     def _extract_transition(self, message: Any) -> dict[str, Any] | None:
-        from smagentic.types import ToolUseBlock
         if not isinstance(message.content, list):
             return None
         for block in message.content:
@@ -175,7 +130,6 @@ class AgentState(MagicModel, key="agent"):
         return None
 
     def _extract_tool_uses(self, message: Any) -> list[Any]:
-        from smagentic.types import ToolUseBlock
         if not isinstance(message.content, list):
             return []
         return [b for b in message.content if isinstance(b, ToolUseBlock)]
