@@ -7,6 +7,7 @@ them directly; it uses only the shared action types from smagentic.actions.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,11 +16,16 @@ from typing import Any
 from pydantic import BaseModel, ValidationInfo, field_validator
 
 from smagentic.actions import StateResult
+from smagentic.agent import Agent, _make_transition_tool
 from smagentic.context import FileAccess
 from smagentic.magic import MagicModel
 from smagentic.providers.base import Provider
 from smagentic.queue import StateTask
-from smagentic.types import Tool
+from smagentic.types import Message, Tool
+
+log = logging.getLogger(__name__)
+
+_TRANSITION_TOOL_NAME = "transition"
 
 
 # ---------------------------------------------------------------------------
@@ -107,3 +113,69 @@ class MethodState(MagicModel, key="method"):
             if self.error_state is not None:
                 return StateResult(state_name=state_name, output="", payload={}, error=exc)
             raise
+
+
+class AgentState(MagicModel, key="agent"):
+    """FSM state that runs an agent loop until the transition tool is called."""
+
+    model_config = {"arbitrary_types_allowed": True}
+
+    agent_config: AgentConfig
+    transitions: list[str]
+    turn_limit: int = 20
+    file_access: FileAccess = FileAccess.NONE
+
+    async def execute(self, state_name: str, task: StateTask) -> StateResult:
+        """Run the agent loop until transition fires or turn_limit is reached."""
+        transition_tool = _make_transition_tool(self.transitions)
+        all_tools = list(self.agent_config.tools) + [transition_tool]
+        agent = Agent(config=self.agent_config, tools=all_tools)
+
+        messages: list[Any] = [Message(role="user", content=task.message)]
+
+        for turn in range(self.turn_limit):
+            log.debug("[%s] turn %d/%d in state '%s'", task.task_id[:8], turn + 1, self.turn_limit, state_name)
+            response, messages = await agent.run_with_history(messages)
+
+            # Check for transition call
+            transition = self._extract_transition(response.message)
+            if transition is not None:
+                return StateResult(
+                    state_name=state_name,
+                    output=transition["message"],
+                    payload={
+                        "to_state": transition["to_state"],
+                        "transition_message": transition["message"],
+                        "context_updates": transition.get("context_updates", {}),
+                    },
+                )
+
+            # No tool calls and no transition — nudge the agent
+            tool_calls = self._extract_tool_uses(response.message)
+            if not tool_calls and turn < self.turn_limit - 1:
+                messages.append(Message(
+                    role="user",
+                    content=(
+                        "You must call the `transition` tool to complete your work. "
+                        "Please do so now."
+                    ),
+                ))
+
+        raise RuntimeError(
+            f"Agent in state '{state_name}' exceeded turn_limit ({self.turn_limit})"
+        )
+
+    def _extract_transition(self, message: Any) -> dict[str, Any] | None:
+        from smagentic.types import ToolUseBlock
+        if not isinstance(message.content, list):
+            return None
+        for block in message.content:
+            if isinstance(block, ToolUseBlock) and block.name == _TRANSITION_TOOL_NAME:
+                return block.input
+        return None
+
+    def _extract_tool_uses(self, message: Any) -> list[Any]:
+        from smagentic.types import ToolUseBlock
+        if not isinstance(message.content, list):
+            return []
+        return [b for b in message.content if isinstance(b, ToolUseBlock)]
