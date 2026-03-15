@@ -2,7 +2,6 @@
 
 from smagentic.actions import NextAction, PendingAction, StateResult
 from smagentic.fsm import (
-    AgentConfig,
     AgentState,
     MethodState,
     StateMachineWorkflow,
@@ -13,7 +12,7 @@ from smagentic.providers import AnthropicProvider, OllamaProvider
 from smagentic.runner import Runner, RunnerConfig, StepEvent, TaskResult
 from smagentic.store import PendingTask, TaskStore
 from smagentic.types import Message, Tool
-from smagentic.workflow import Workflow
+from smagentic.workflow import AgentConfig, Workflow
 
 __all__ = [
     "AgentConfig",

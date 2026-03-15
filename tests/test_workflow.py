@@ -42,4 +42,4 @@ def test_terminal_state_replaces_state_terminal_true():
 def test_workflow_is_abstract_base():
     """Workflow is the abstract base class (previously WorkflowBase)."""
     assert hasattr(Workflow, '__abstractmethods__')
-    assert 'initial_action' in Workflow.__abstractmethods__
+    assert {'initial_action', 'next', 'execute_state'} == set(Workflow.__abstractmethods__)

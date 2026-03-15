@@ -1,4 +1,4 @@
-"""Workflow and State definitions."""
+"""Abstract Workflow base and AgentConfig."""
 
 from __future__ import annotations
 
