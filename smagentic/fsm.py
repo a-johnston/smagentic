@@ -96,11 +96,14 @@ class MethodState(MagicModel, key="method"):
     async def execute(self, state_name: str, task: StateTask) -> StateResult:
         """Execute fn(). On error with error_state set, return StateResult(error=exc).
         On error with no error_state, re-raise.
+
+        The Worker sets the ContextVar before calling this method;
+        fn() can safely call get_task_context() / get_scratch_dir().
         """
         try:
             output = self.fn()
-            return StateResult(state_name=state_name, output=output)
+            return StateResult(state_name=state_name, output=output, payload={})
         except Exception as exc:
             if self.error_state is not None:
-                return StateResult(state_name=state_name, output="", error=exc)
+                return StateResult(state_name=state_name, output="", payload={}, error=exc)
             raise

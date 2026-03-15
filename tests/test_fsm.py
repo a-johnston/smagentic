@@ -32,7 +32,7 @@ def test_user_state_prompt_defaults_empty():
     assert u.prompt == ""
 
 
-def _make_task(tmp_path: Path) -> StateTask:
+def _make_task() -> StateTask:
     return StateTask.new(
         workflow_name="test",
         state_name="mstate",
@@ -49,7 +49,7 @@ async def test_method_state_success(tmp_path):
     ))
     try:
         ms = MethodState(fn=lambda: "result!", to_state="done")
-        task = _make_task(tmp_path)
+        task = _make_task()
         result = await ms.execute("mstate", task)
         assert result.output == "result!"
         assert result.error is None
@@ -70,7 +70,7 @@ async def test_method_state_error_with_error_state(tmp_path):
             raise ValueError("oops")
 
         ms = MethodState(fn=boom, to_state="done", error_state="handle_error")
-        task = _make_task(tmp_path)
+        task = _make_task()
         result = await ms.execute("mstate", task)
         assert result.error is not None
         assert isinstance(result.error, ValueError)
@@ -90,7 +90,7 @@ async def test_method_state_error_without_error_state_reraises(tmp_path):
             raise RuntimeError("fatal")
 
         ms = MethodState(fn=boom, to_state="done")
-        task = _make_task(tmp_path)
+        task = _make_task()
         with pytest.raises(RuntimeError, match="fatal"):
             await ms.execute("mstate", task)
     finally:
