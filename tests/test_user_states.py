@@ -171,3 +171,20 @@ async def test_user_state_clears_from_store_on_resume(tmp_store):
         await future
 
     assert not tmp_store.exists(r.task_id)
+
+
+def test_pending_task_has_previous_state_fields(tmp_path):
+    """PendingTask stores previous_state_name and previous_state_message."""
+    from smagentic.store import PendingTask
+    from smagentic.queue import StateTask
+
+    task = StateTask.new(workflow_name="wf", state_name="clarify", message="go")
+    pending = PendingTask.from_task(
+        task=task,
+        prompt="What next?",
+        transitions=["work"],
+        previous_state_name="work",
+        previous_state_message="I need clarification",
+    )
+    assert pending.previous_state_name == "work"
+    assert pending.previous_state_message == "I need clarification"

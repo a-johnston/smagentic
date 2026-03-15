@@ -33,6 +33,8 @@ class PendingTask:
     transitions: list[str]
     # Raw workflow config dict (present when loaded from YAML/TOML) for reconstruction
     workflow_config: dict[str, Any] | None = None
+    previous_state_name: str = ""
+    previous_state_message: str = ""
     created_at: str = field(
         default_factory=lambda: datetime.now(UTC).isoformat()
     )
@@ -43,6 +45,8 @@ class PendingTask:
         prompt: str,
         transitions: list[str],
         workflow_config: dict[str, Any] | None = None,
+        previous_state_name: str = "",
+        previous_state_message: str = "",
     ) -> PendingTask:
         return PendingTask(
             task_id=task.task_id,
@@ -52,6 +56,8 @@ class PendingTask:
             task_data=asdict(task),
             transitions=transitions,
             workflow_config=workflow_config,
+            previous_state_name=previous_state_name,
+            previous_state_message=previous_state_message,
         )
 
     def to_state_task(self) -> StateTask:
