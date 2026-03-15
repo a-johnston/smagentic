@@ -11,13 +11,13 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from smagentic.actions import StateResult
+from smagentic.actions import NextAction, PendingAction, StateResult
 from smagentic.agent import Agent, _make_transition_tool, _TRANSITION_TOOL_NAME
 from smagentic.context import FileAccess
 from smagentic.magic import MagicModel
 from smagentic.queue import StateTask
 from smagentic.types import Message, Tool, ToolUseBlock
-from smagentic.workflow import AgentConfig
+from smagentic.workflow import AgentConfig, WorkflowBase
 
 log = logging.getLogger(__name__)
 
@@ -133,3 +133,134 @@ class AgentState(MagicModel, key="agent"):
         if not isinstance(message.content, list):
             return []
         return [b for b in message.content if isinstance(b, ToolUseBlock)]
+
+
+# ---------------------------------------------------------------------------
+# StateMachineWorkflow
+# ---------------------------------------------------------------------------
+
+FSMState = AgentState | MethodState | UserState | TerminalState
+
+
+class StateMachineWorkflow(WorkflowBase, key="state_machine"):
+    """Concrete workflow implementation using a finite state machine."""
+
+    model_config = {"arbitrary_types_allowed": True}
+
+    initial_state: str
+    states: dict[str, FSMState]
+
+    def model_post_init(self, __context: Any) -> None:
+        self._validate()
+
+    def _validate(self) -> None:
+        if self.initial_state not in self.states:
+            raise ValueError(
+                f"initial_state '{self.initial_state}' not found in states: {list(self.states)}"
+            )
+        for state_name, state in self.states.items():
+            if state_name == "__root__":
+                raise ValueError("State name '__root__' is reserved")
+            transitions = []
+            if isinstance(state, AgentState):
+                transitions = state.transitions
+            elif isinstance(state, MethodState):
+                transitions = [state.to_state]
+                if state.error_state:
+                    transitions.append(state.error_state)
+            elif isinstance(state, UserState):
+                transitions = state.transitions
+            # TerminalState has no transitions
+            for target in transitions:
+                if target not in self.states:
+                    raise ValueError(
+                        f"State '{state_name}' has transition to unknown state '{target}'"
+                    )
+
+    def initial_action(self, message: str, context: dict[str, Any]) -> NextAction:
+        return NextAction(
+            state=self.initial_state,
+            message=message,
+            file_access=self.file_access_for(self.initial_state),
+        )
+
+    def file_access_for(self, state_name: str) -> FileAccess:
+        state = self.states.get(state_name)
+        if state is None or isinstance(state, TerminalState):
+            return FileAccess.NONE
+        return state.file_access  # AgentState, MethodState, UserState all have file_access
+
+    async def execute_state(self, state_name: str, task: StateTask) -> StateResult:
+        state = self.states[state_name]
+        if isinstance(state, (UserState, TerminalState)):
+            raise ValueError(
+                f"execute_state() called for config-only state '{state_name}' "
+                f"({type(state).__name__}). This is a bug — next() should have "
+                f"returned PendingAction or NextAction(state=None) before execution."
+            )
+        return await state.execute(state_name, task)
+
+    def next(self, results: dict[str, StateResult]) -> NextAction | PendingAction:
+        assert len(results) == 1, "Sequential execution expects exactly one result"
+        state_name, result = next(iter(results.items()))
+        state = self.states[state_name]
+
+        if isinstance(state, AgentState):
+            to_state_name = result.payload["to_state"]
+            transition_message = result.payload.get("transition_message", result.output)
+            context_updates = result.payload.get("context_updates", {})
+            return self._dispatch_target(
+                to_state_name, transition_message, context_updates,
+                previous_state_name=state_name,
+                previous_state_message=result.output,
+            )
+
+        if isinstance(state, MethodState):
+            if result.error is not None:
+                # error_state is guaranteed set when execute() returns StateResult with error
+                error_state = state.error_state
+                assert error_state is not None
+                return self._dispatch_target(
+                    error_state, repr(result.error), {},
+                    previous_state_name=state_name,
+                    previous_state_message=result.output,
+                )
+            return self._dispatch_target(
+                state.to_state, result.output, {},
+                previous_state_name=state_name,
+                previous_state_message=result.output,
+            )
+
+        raise ValueError(f"next() called with result for unhandled state type: {type(state)}")
+
+    def _dispatch_target(
+        self,
+        to_state_name: str,
+        message: str,
+        context_updates: dict[str, Any],
+        previous_state_name: str,
+        previous_state_message: str,
+    ) -> NextAction | PendingAction:
+        if to_state_name not in self.states:
+            raise ValueError(
+                f"Transition to unknown state '{to_state_name}' at runtime"
+            )
+        target = self.states[to_state_name]
+
+        if isinstance(target, TerminalState):
+            return NextAction(state=None, message=message, context_updates=context_updates)
+
+        if isinstance(target, UserState):
+            return PendingAction(
+                transitions=target.transitions,
+                prompt=target.prompt,
+                previous_state_name=previous_state_name,
+                previous_state_message=previous_state_message,
+            )
+
+        return NextAction(
+            state=to_state_name,
+            message=message,
+            file_access=target.file_access,
+            context_updates=context_updates,
+        )
