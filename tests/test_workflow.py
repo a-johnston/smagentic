@@ -1,37 +1,45 @@
-"""Tests for workflow definition and validation."""
-
 import pytest
+from smagentic.fsm import AgentConfig, AgentState, StateMachineWorkflow, TerminalState, UserState
+from smagentic.workflow import Workflow
 
-from smagentic.workflow import State, Workflow
 
-
-def test_workflow_validates_initial_state():
+def test_smw_validates_initial_state():
     with pytest.raises(ValueError, match="initial_state"):
-        Workflow(name="test", states={"a": State(terminal=True)}, initial_state="missing")
-
-
-def test_workflow_validates_transitions():
-    with pytest.raises(ValueError, match="unknown state"):
-        Workflow(
+        StateMachineWorkflow(
             name="test",
-            states={"a": State(transitions=["b"])},
-            initial_state="a",
+            initial_state="missing",
+            states={"done": TerminalState()},
         )
 
 
-def test_terminal_inferred_from_empty_transitions():
-    state = State(transitions=[])
-    assert state.terminal is True
+def test_smw_validates_transition_targets():
+    # Validation catches unknown transition targets
+    from smagentic.providers.base import Provider
+    from pydantic import PrivateAttr
+    from smagentic.types import CompletionResponse
+
+    class DummyProvider(Provider, key="dummy_workflow_test"):
+        model: str = "dummy"
+        async def complete(self, *, system, messages, tools) -> CompletionResponse: ...
+
+    config = AgentConfig(provider=DummyProvider(), system_prompt="")
+    with pytest.raises(ValueError, match="unknown state"):
+        StateMachineWorkflow(
+            name="test",
+            initial_state="work",
+            states={
+                "work": AgentState(agent_config=config, transitions=["nonexistent"]),
+            },
+        )
 
 
-def test_valid_workflow():
-    wf = Workflow(
-        name="test",
-        states={
-            "a": State(transitions=["b"]),
-            "b": State(terminal=True),
-        },
-        initial_state="a",
-    )
-    assert wf.initial_state == "a"
-    assert wf.get_state("b").terminal is True
+def test_terminal_state_replaces_state_terminal_true():
+    """TerminalState replaces the old State(terminal=True) pattern."""
+    t = TerminalState()
+    assert t is not None
+
+
+def test_workflow_is_abstract_base():
+    """Workflow is the abstract base class (previously WorkflowBase)."""
+    assert hasattr(Workflow, '__abstractmethods__')
+    assert 'initial_action' in Workflow.__abstractmethods__

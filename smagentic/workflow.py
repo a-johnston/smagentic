@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +34,7 @@ class AgentConfig(BaseModel):
     @classmethod
     def _resolve_provider(cls, v: Any, info: ValidationInfo) -> Any:
         if isinstance(v, str):
-            providers: dict[str, Provider] = (info.context or {}).get("providers", {})
+            providers: dict[str, Any] = (info.context or {}).get("providers", {})
             if v not in providers:
                 raise ValueError(f"Unknown provider '{v}'. Available: {list(providers)}")
             return providers[v]
@@ -58,61 +57,7 @@ class AgentConfig(BaseModel):
         return resolved
 
 
-@dataclass
-class State:
-    """A node in the workflow graph."""
-    # Names of states this state can transition to. Empty means terminal.
-    transitions: list[str] = field(default_factory=list)
-    agent: AgentConfig | None = None
-    # If True, reaching this state ends the task successfully.
-    terminal: bool = False
-    # If True, execution pauses here and waits for a human to provide input.
-    user: bool = False
-    # Optional metadata
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        if not self.transitions and not self.terminal and not self.user:
-            self.terminal = True
-
-
-@dataclass
-class Workflow:
-    """A named collection of states forming a directed graph."""
-    name: str
-    states: dict[str, State]
-    initial_state: str
-    description: str = ""
-
-    def __post_init__(self) -> None:
-        self._validate()
-
-    def _validate(self) -> None:
-        if self.initial_state not in self.states:
-            raise ValueError(
-                f"initial_state '{self.initial_state}' not found in states: {list(self.states)}"
-            )
-        for state_name, state in self.states.items():
-            for target in state.transitions:
-                if target not in self.states:
-                    raise ValueError(
-                        f"State '{state_name}' has transition to unknown state '{target}'"
-                    )
-
-    def get_state(self, name: str) -> State:
-        try:
-            return self.states[name]
-        except KeyError as exc:
-            raise ValueError(f"Unknown state '{name}' in workflow '{self.name}'") from exc
-
-
-# ---------------------------------------------------------------------------
-# New abstract base — will replace the Workflow dataclass above once
-# StateMachineWorkflow is implemented in fsm.py.
-# ---------------------------------------------------------------------------
-
-
-class WorkflowBase(MagicModel, abstract=True):
+class Workflow(MagicModel, abstract=True):
     """Abstract base for all workflow implementations.
 
     The runner interacts with workflows only through these methods and the

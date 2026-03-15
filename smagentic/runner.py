@@ -13,7 +13,7 @@ from typing import Any, Literal
 from smagentic.actions import NextAction, PendingAction, StateResult
 from smagentic.queue import StateQueue, StateTask
 from smagentic.store import PendingTask, TaskStore
-from smagentic.workflow import WorkflowBase
+from smagentic.workflow import Workflow
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ class Worker:
 
     def __init__(
         self,
-        workflows: dict[str, WorkflowBase],
+        workflows: dict[str, Workflow],
         queue: StateQueue,
         results: asyncio.Queue[TaskResult],
         store: TaskStore,
@@ -183,7 +183,7 @@ class Worker:
     async def _run_action_loop(
         self,
         task: StateTask,
-        workflow: WorkflowBase,
+        workflow: Workflow,
         action: NextAction | PendingAction,
         scratch: Path,
     ) -> tuple[NextAction | PendingAction, StateTask]:
@@ -240,7 +240,7 @@ class Runner:
 
     def __init__(
         self,
-        workflows: list[WorkflowBase],
+        workflows: list[Workflow],
         config: RunnerConfig | None = None,
         store: TaskStore | None = None,
         scratch_base: Path | None = None,
@@ -302,7 +302,7 @@ class Runner:
 
     async def submit(
         self,
-        workflow: str | WorkflowBase,
+        workflow: str | Workflow,
         message: str,
         context: dict[str, Any] | None = None,
         task_id: str | None = None,
@@ -311,7 +311,7 @@ class Runner:
         if not self._started:
             await self.start()
 
-        wf = workflow if isinstance(workflow, WorkflowBase) else self._workflows[workflow]
+        wf = workflow if isinstance(workflow, Workflow) else self._workflows[workflow]
         import uuid
         resolved_task_id = task_id or str(uuid.uuid4())
         # Create scratch directory for this task
@@ -357,7 +357,7 @@ class Runner:
 
     async def run(
         self,
-        workflow: str | WorkflowBase,
+        workflow: str | Workflow,
         message: str,
         context: dict[str, Any] | None = None,
     ) -> TaskResult:

@@ -8,7 +8,14 @@ Usage:
 import asyncio
 import sys
 
-from smagentic import AgentConfig, AnthropicProvider, Runner, State, Workflow
+from smagentic import (
+    AgentConfig,
+    AgentState,
+    AnthropicProvider,
+    Runner,
+    StateMachineWorkflow,
+    TerminalState,
+)
 
 IMPLEMENTER_PROMPT = """\
 You are an expert software engineer. Your job is to implement code based on the task description.
@@ -32,30 +39,30 @@ If it needs changes, call transition(to_state="implement", message=<your specifi
 """
 
 
-def build_workflow() -> Workflow:
+def build_workflow() -> StateMachineWorkflow:
     implementer_provider = AnthropicProvider(model="claude-opus-4-6")
     reviewer_provider = AnthropicProvider(model="claude-haiku-4-5-20251001")
 
-    return Workflow(
+    return StateMachineWorkflow(
         name="code_review",
         description="Implementer writes code, reviewer approves or requests changes.",
         initial_state="implement",
         states={
-            "implement": State(
-                transitions=["review", "done"],
-                agent=AgentConfig(
+            "implement": AgentState(
+                agent_config=AgentConfig(
                     provider=implementer_provider,
                     system_prompt=IMPLEMENTER_PROMPT,
                 ),
+                transitions=["review", "done"],
             ),
-            "review": State(
-                transitions=["implement", "done"],
-                agent=AgentConfig(
+            "review": AgentState(
+                agent_config=AgentConfig(
                     provider=reviewer_provider,
                     system_prompt=REVIEWER_PROMPT,
                 ),
+                transitions=["implement", "done"],
             ),
-            "done": State(terminal=True),
+            "done": TerminalState(),
         },
     )
 

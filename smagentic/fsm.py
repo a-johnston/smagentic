@@ -17,7 +17,7 @@ from smagentic.context import FileAccess
 from smagentic.magic import MagicModel
 from smagentic.queue import StateTask
 from smagentic.types import Message, Tool, ToolUseBlock
-from smagentic.workflow import AgentConfig, WorkflowBase
+from smagentic.workflow import AgentConfig, Workflow
 
 log = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ class AgentState(MagicModel, key="agent"):
 FSMState = AgentState | MethodState | UserState | TerminalState
 
 
-class StateMachineWorkflow(WorkflowBase, key="state_machine"):
+class StateMachineWorkflow(Workflow, key="state_machine"):
     """Concrete workflow implementation using a finite state machine."""
 
     model_config = {"arbitrary_types_allowed": True}

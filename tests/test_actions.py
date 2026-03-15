@@ -42,9 +42,9 @@ def test_subworkflow():
     importlib.import_module("smagentic.actions")
 
 
-def test_workflow_base_is_abstract():
-    """WorkflowBase has exactly three abstract methods; file_access_for is concrete."""
-    from smagentic.workflow import WorkflowBase
-    abstracts = set(WorkflowBase.__abstractmethods__)
+def test_workflow_is_abstract():
+    """Workflow has exactly three abstract methods; file_access_for is concrete."""
+    from smagentic.workflow import Workflow
+    abstracts = set(Workflow.__abstractmethods__)
     assert abstracts == {"initial_action", "next", "execute_state"}
     assert "file_access_for" not in abstracts
