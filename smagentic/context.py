@@ -15,7 +15,7 @@ task's scratch directory and to validate access before performing file I/O.
 
 from __future__ import annotations
 
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -76,6 +76,6 @@ def check_write() -> None:
         )
 
 
-def _set_context(ctx: TaskContext) -> None:
-    """Set the task context for the current asyncio Task. Internal use only."""
-    _current.set(ctx)
+def _set_context(ctx: TaskContext) -> Token:
+    """Set the task context. Returns a token for token-based reset. Internal use only."""
+    return _current.set(ctx)
