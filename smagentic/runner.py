@@ -95,9 +95,6 @@ class Worker:
                 self._queue.task_done()
 
     async def _process(self, task: StateTask) -> None:
-        from smagentic.actions import NextAction, PendingAction
-        from smagentic.store import PendingTask
-
         workflow = self._workflows.get(task.workflow_name)
         if workflow is None:
             log.error("Unknown workflow '%s' for task %s", task.workflow_name, task.task_id)
@@ -217,17 +214,16 @@ class Worker:
             finally:
                 _current.reset(token)
 
-            if self._events is not None:
-                if hasattr(result, 'payload') and "to_state" in result.payload:
-                    await self._events.put(StepEvent(
-                        task_id=task.task_id,
-                        step=task.step,
-                        from_state=result.state_name,
-                        to_state=result.payload["to_state"],
-                        message=result.output,
-                    ))
-
             action = workflow.next({action.state: result})
+
+            if self._events is not None and isinstance(action, NextAction) and action.state is not None:
+                await self._events.put(StepEvent(
+                    task_id=task.task_id,
+                    step=task.step,
+                    from_state=result.state_name,
+                    to_state=action.state,
+                    message=result.output,
+                ))
 
 
 # ---------------------------------------------------------------------------
@@ -327,7 +323,7 @@ class Runner:
             context=context,
             task_id=resolved_task_id,
         )
-        future: asyncio.Future[TaskResult] = asyncio.get_event_loop().create_future()
+        future: asyncio.Future[TaskResult] = asyncio.get_running_loop().create_future()
         self._pending[task.task_id] = future
         await self._queue.put(task)
         return future
@@ -354,7 +350,7 @@ class Runner:
         self._store.delete(pending.task_id)
 
         task = pending.to_state_task().next_step(state_name=to_state, message=message)
-        future: asyncio.Future[TaskResult] = asyncio.get_event_loop().create_future()
+        future: asyncio.Future[TaskResult] = asyncio.get_running_loop().create_future()
         self._pending[task.task_id] = future
         await self._queue.put(task)
         return future
