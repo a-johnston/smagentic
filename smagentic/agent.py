@@ -8,6 +8,7 @@ import logging
 from typing import Any
 
 from smagentic.types import (
+    CompletionResponse,
     ContentBlock,
     Message,
     Tool,
@@ -20,6 +21,84 @@ from smagentic.workflow import AgentConfig
 log = logging.getLogger(__name__)
 
 _TRANSITION_TOOL_NAME = "transition"
+
+
+class Agent:
+    """Single-pass LLM agent: one complete() call + tool execution.
+
+    Does NOT own a turn loop or turn limit — callers (e.g. AgentState) drive looping.
+    Accepts an explicit list of tools so the transition tool can be injected by the caller.
+    """
+
+    def __init__(self, config: AgentConfig, tools: list[Tool]) -> None:
+        self._config = config
+        self._tools = tools
+        self._tool_index: dict[str, Tool] = {t.name: t for t in tools}
+
+    async def run(self, messages: list[Message]) -> CompletionResponse:
+        """Send one completion request and return the raw response (no tool handling)."""
+        return await self._config.provider.complete(
+            system=self._config.system_prompt,
+            messages=messages,
+            tools=self._tools,
+        )
+
+    async def run_with_history(
+        self, messages: list[Message]
+    ) -> tuple[CompletionResponse, list[Message]]:
+        """Run one pass, execute any tool calls, and return (response, updated_messages).
+
+        The returned messages list includes the assistant turn and tool results
+        appended to the input messages, ready for the next loop iteration.
+        """
+        response = await self._config.provider.complete(
+            system=self._config.system_prompt,
+            messages=messages,
+            tools=self._tools,
+        )
+        updated = list(messages)
+        updated.append(response.message)
+
+        tool_calls = [
+            block for block in (
+                response.message.content
+                if isinstance(response.message.content, list)
+                else []
+            )
+            if isinstance(block, ToolUseBlock)
+        ]
+        if tool_calls:
+            results = await self._execute_tools(tool_calls)
+            if results:
+                updated.append(Message(role="user", content=results))
+
+        return response, updated
+
+    async def _execute_tools(self, calls: list[ToolUseBlock]) -> list[ContentBlock]:
+        results: list[ContentBlock] = []
+        for call in calls:
+            tool = self._tool_index.get(call.name)
+            if tool is None:
+                results.append(ToolResultBlock(
+                    tool_use_id=call.id,
+                    content=f"Error: unknown tool '{call.name}'",
+                    is_error=True,
+                ))
+                continue
+            try:
+                if inspect.iscoroutinefunction(tool.handler):
+                    output = await tool.handler(call.input)
+                else:
+                    output = await asyncio.to_thread(tool.handler, call.input)
+                results.append(ToolResultBlock(tool_use_id=call.id, content=str(output)))
+            except Exception as exc:
+                log.exception("Tool '%s' raised", call.name)
+                results.append(ToolResultBlock(
+                    tool_use_id=call.id,
+                    content=f"Error: {exc}",
+                    is_error=True,
+                ))
+        return results
 
 
 def _make_transition_tool(allowed_states: list[str]) -> Tool:
