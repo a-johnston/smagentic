@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import tempfile
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
-from smagentic.agent import AgentRunner
+from smagentic.actions import NextAction, PendingAction, StateResult
 from smagentic.queue import StateQueue, StateTask
 from smagentic.store import PendingTask, TaskStore
-from smagentic.workflow import Workflow
+from smagentic.workflow import WorkflowBase
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +34,7 @@ class TaskResult:
     error: str | None = None
     # Set when status == "pending_input": the question/prompt shown to the user
     pending_prompt: str | None = None
+    scratch_dir: Path | None = None
 
     @property
     def success(self) -> bool:
@@ -57,10 +60,11 @@ class Worker:
 
     def __init__(
         self,
-        workflows: dict[str, Workflow],
+        workflows: dict[str, WorkflowBase],
         queue: StateQueue,
         results: asyncio.Queue[TaskResult],
         store: TaskStore,
+        scratch_base: Path,
         events: asyncio.Queue[StepEvent] | None = None,
         # Raw workflow configs keyed by workflow name, used to populate PendingTask
         workflow_configs: dict[str, Any] | None = None,
@@ -69,8 +73,12 @@ class Worker:
         self._queue = queue
         self._results = results
         self._store = store
+        self._scratch_base = scratch_base
         self._events = events
         self._workflow_configs = workflow_configs or {}
+
+    def _scratch_dir(self, task: StateTask) -> Path:
+        return self._scratch_base / task.task_id
 
     async def run(self) -> None:
         """Process tasks until the queue sends a shutdown sentinel."""
@@ -87,6 +95,9 @@ class Worker:
                 self._queue.task_done()
 
     async def _process(self, task: StateTask) -> None:
+        from smagentic.actions import NextAction, PendingAction
+        from smagentic.store import PendingTask
+
         workflow = self._workflows.get(task.workflow_name)
         if workflow is None:
             log.error("Unknown workflow '%s' for task %s", task.workflow_name, task.task_id)
@@ -99,70 +110,29 @@ class Worker:
                 steps=task.step,
                 status="error",
                 error=f"Unknown workflow '{task.workflow_name}'",
+                scratch_dir=self._scratch_dir(task),
             ))
             return
 
-        state = workflow.get_state(task.state_name)
-        log.info("[%s] step=%d state=%s", task.task_id[:8], task.step, task.state_name)
+        scratch = self._scratch_dir(task)
 
-        if state.terminal:
-            log.info("[%s] reached terminal state '%s'", task.task_id[:8], task.state_name)
-            await self._results.put(TaskResult(
-                task_id=task.task_id,
-                workflow_name=task.workflow_name,
-                final_state=task.state_name,
-                output=task.message,
-                context=task.context,
-                steps=task.step,
-                status="success",
-            ))
-            return
-
-        if state.user:
-            log.info("[%s] reached user state '%s', saving to store", task.task_id[:8], task.state_name)
-            pending = PendingTask.from_task(
-                task=task,
-                prompt=task.message,
-                transitions=state.transitions,
-                workflow_config=self._workflow_configs.get(task.workflow_name),
+        # Determine entry action: fresh task (state_name="") uses initial_action(),
+        # resumed task (state_name set by resume()) starts directly.
+        if task.state_name:
+            # Resumed task: start at the specified state
+            action: NextAction | PendingAction = NextAction(
+                state=task.state_name,
+                message=task.message,
+                file_access=workflow.file_access_for(task.state_name),
             )
-            self._store.save(pending)
-            await self._results.put(TaskResult(
-                task_id=task.task_id,
-                workflow_name=task.workflow_name,
-                final_state=task.state_name,
-                output=task.message,
-                context=task.context,
-                steps=task.step,
-                status="pending_input",
-                pending_prompt=task.message,
-            ))
-            return
-
-        if state.agent is None:
-            error = f"State '{task.state_name}' has no agent and is not terminal or user"
-            log.error("[%s] %s", task.task_id[:8], error)
-            await self._results.put(TaskResult(
-                task_id=task.task_id,
-                workflow_name=task.workflow_name,
-                final_state=task.state_name,
-                output="",
-                context=task.context,
-                steps=task.step,
-                status="error",
-                error=error,
-            ))
-            return
-
-        agent_runner = AgentRunner(
-            config=state.agent,
-            allowed_transitions=state.transitions,
-        )
+        else:
+            # Fresh task: let the workflow determine the first state
+            action = workflow.initial_action(task.message, task.context)
 
         try:
-            transition = await agent_runner.run(task.message)
+            action, task = await self._run_action_loop(task, workflow, action, scratch)
         except Exception as exc:
-            log.exception("[%s] Agent failed in state '%s'", task.task_id[:8], task.state_name)
+            log.exception("[%s] Task failed", task.task_id[:8])
             await self._results.put(TaskResult(
                 task_id=task.task_id,
                 workflow_name=task.workflow_name,
@@ -172,24 +142,95 @@ class Worker:
                 steps=task.step,
                 status="error",
                 error=str(exc),
+                scratch_dir=scratch,
             ))
             return
 
-        if self._events is not None:
-            await self._events.put(StepEvent(
+        # action is either NextAction(state=None) [terminal] or PendingAction
+        if isinstance(action, PendingAction):
+            # Advance task to the user state so state_name is correct in PendingTask
+            paused_state = action.state_name or task.state_name
+            log.info("[%s] paused at user state '%s'", task.task_id[:8], paused_state)
+            paused_task = task.next_step(paused_state, action.prompt) if action.state_name else task
+            pending = PendingTask.from_task(
+                task=paused_task,
+                prompt=action.prompt,
+                transitions=action.transitions,
+                workflow_config=self._workflow_configs.get(task.workflow_name),
+                previous_state_name=action.previous_state_name,
+                previous_state_message=action.previous_state_message,
+            )
+            self._store.save(pending)
+            await self._results.put(TaskResult(
                 task_id=task.task_id,
-                step=task.step,
-                from_state=task.state_name,
-                to_state=transition.to_state,
-                message=transition.message,
+                workflow_name=task.workflow_name,
+                final_state=paused_state,
+                output=action.prompt,
+                context=task.context,
+                steps=task.step,
+                status="pending_input",
+                pending_prompt=action.prompt,
+                scratch_dir=scratch,
+            ))
+        else:
+            # terminal: action.message holds the final output
+            log.info("[%s] task complete (%d steps)", task.task_id[:8], task.step)
+            await self._results.put(TaskResult(
+                task_id=task.task_id,
+                workflow_name=task.workflow_name,
+                final_state=task.state_name,
+                output=action.message,
+                context=task.context,
+                steps=task.step,
+                status="success",
+                scratch_dir=scratch,
             ))
 
-        next_task = task.next_step(
-            state_name=transition.to_state,
-            message=transition.message,
-            context_updates=transition.context_updates or {},
-        )
-        await self._queue.put(next_task)
+    async def _run_action_loop(
+        self,
+        task: StateTask,
+        workflow: WorkflowBase,
+        action: NextAction | PendingAction,
+        scratch: Path,
+    ) -> tuple[NextAction | PendingAction, StateTask]:
+        """Drive the action loop until terminal or PendingAction.
+
+        Returns (final_action, final_task) where final_task reflects the last
+        step counter and message.
+        """
+        from smagentic.context import TaskContext, _current
+
+        while True:
+            if isinstance(action, PendingAction):
+                return action, task
+            if action.state is None:
+                return action, task  # terminal NextAction
+
+            task = task.next_step(action.state, action.message, action.context_updates)
+            log.info("[%s] step=%d state=%s", task.task_id[:8], task.step, task.state_name)
+
+            ctx = TaskContext(
+                task_id=task.task_id,
+                scratch_dir=scratch,
+                file_access=action.file_access,
+            )
+            token = _current.set(ctx)
+            try:
+                result = await workflow.execute_state(action.state, task)
+            finally:
+                _current.reset(token)
+
+            if self._events is not None:
+                if hasattr(result, 'payload') and "to_state" in result.payload:
+                    await self._events.put(StepEvent(
+                        task_id=task.task_id,
+                        step=task.step,
+                        from_state=result.state_name,
+                        to_state=result.payload["to_state"],
+                        message=result.output,
+                    ))
+
+            action = workflow.next({action.state: result})
 
 
 # ---------------------------------------------------------------------------
@@ -206,15 +247,17 @@ class Runner:
 
     def __init__(
         self,
-        workflows: list[Workflow],
+        workflows: list[WorkflowBase],
         config: RunnerConfig | None = None,
         store: TaskStore | None = None,
+        scratch_base: Path | None = None,
         # Raw workflow config dicts for storing alongside pending tasks
         workflow_configs: dict[str, Any] | None = None,
     ) -> None:
         self._workflows = {w.name: w for w in workflows}
         self._config = config or RunnerConfig()
         self._store = store or TaskStore()
+        self._scratch_base = scratch_base or Path(tempfile.mkdtemp(prefix="smagentic-"))
         self._workflow_configs = workflow_configs or {}
         self._queue: StateQueue = StateQueue()
         self._results: asyncio.Queue[TaskResult] = asyncio.Queue()
@@ -241,6 +284,7 @@ class Runner:
                 self._queue,
                 self._results,
                 self._store,
+                self._scratch_base,
                 self._events,
                 self._workflow_configs,
             )
@@ -265,7 +309,7 @@ class Runner:
 
     async def submit(
         self,
-        workflow: str | Workflow,
+        workflow: str | WorkflowBase,
         message: str,
         context: dict[str, Any] | None = None,
         task_id: str | None = None,
@@ -274,13 +318,17 @@ class Runner:
         if not self._started:
             await self.start()
 
-        wf = workflow if isinstance(workflow, Workflow) else self._workflows[workflow]
+        wf = workflow if isinstance(workflow, WorkflowBase) else self._workflows[workflow]
+        import uuid
+        resolved_task_id = task_id or str(uuid.uuid4())
+        # Create scratch directory for this task
+        wf.setup(resolved_task_id, self._scratch_base)
         task = StateTask.new(
             workflow_name=wf.name,
-            state_name=wf.initial_state,
+            state_name="",  # empty: worker calls initial_action()
             message=message,
             context=context,
-            task_id=task_id,
+            task_id=resolved_task_id,
         )
         future: asyncio.Future[TaskResult] = asyncio.get_event_loop().create_future()
         self._pending[task.task_id] = future
@@ -291,21 +339,16 @@ class Runner:
         self,
         pending: PendingTask,
         message: str,
-        to_state: str | None = None,
+        to_state: str,
     ) -> asyncio.Future[TaskResult]:
         """Resume a task that was paused at a user state.
 
-        `message` is the human's reply. `to_state` selects the transition;
-        defaults to the first (and usually only) available transition.
+        `message` is the human's reply. `to_state` selects the transition.
         """
         if not self._started:
             await self.start()
 
-        if to_state is None:
-            if not pending.transitions:
-                raise ValueError(f"Task '{pending.task_id}' has no transitions from user state")
-            to_state = pending.transitions[0]
-        elif to_state not in pending.transitions:
+        if to_state not in pending.transitions:
             raise ValueError(
                 f"'{to_state}' is not a valid transition from state '{pending.state_name}'. "
                 f"Valid: {pending.transitions}"
@@ -321,7 +364,7 @@ class Runner:
 
     async def run(
         self,
-        workflow: str | Workflow,
+        workflow: str | WorkflowBase,
         message: str,
         context: dict[str, Any] | None = None,
     ) -> TaskResult:

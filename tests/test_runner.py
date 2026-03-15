@@ -1,24 +1,16 @@
 """Integration-style tests using a mock provider."""
-
 from __future__ import annotations
 
 import pytest
 from pydantic import PrivateAttr
 
+from smagentic.fsm import AgentConfig, AgentState, StateMachineWorkflow, TerminalState
 from smagentic.providers.base import Provider
 from smagentic.runner import Runner
-from smagentic.types import (
-    CompletionResponse,
-    Message,
-    TextBlock,
-    ToolUseBlock,
-)
-from smagentic.workflow import AgentConfig, State, Workflow
+from smagentic.types import CompletionResponse, Message, TextBlock, ToolUseBlock
 
 
-class MockProvider(Provider, key="mock"):
-    """Scripted provider: returns pre-defined responses in order."""
-
+class MockProvider(Provider, key="mock_runner"):
     model: str = "mock"
     _responses: list[CompletionResponse] = PrivateAttr(default_factory=list)
     _index: int = PrivateAttr(default=0)
@@ -29,7 +21,7 @@ class MockProvider(Provider, key="mock"):
         return r
 
 
-def make_provider(responses: list[CompletionResponse]) -> MockProvider:
+def make_provider(responses):
     p = MockProvider()
     p._responses = responses
     return p
@@ -37,33 +29,28 @@ def make_provider(responses: list[CompletionResponse]) -> MockProvider:
 
 def make_transition_response(to_state: str, message: str, tool_id: str = "t1") -> CompletionResponse:
     return CompletionResponse(
-        message=Message(
-            role="assistant",
-            content=[
-                TextBlock(text="Done."),
-                ToolUseBlock(id=tool_id, name="transition", input={
-                    "to_state": to_state,
-                    "message": message,
-                }),
-            ],
-        ),
+        message=Message(role="assistant", content=[
+            TextBlock(text="Done."),
+            ToolUseBlock(id=tool_id, name="transition", input={
+                "to_state": to_state, "message": message,
+            }),
+        ]),
         stop_reason="tool_use",
     )
 
 
 @pytest.mark.asyncio
 async def test_single_state_to_terminal():
-    """One agent transitions directly to a terminal state."""
     provider = make_provider([make_transition_response("done", "Here is the output")])
-    wf = Workflow(
+    wf = StateMachineWorkflow(
         name="test",
         initial_state="work",
         states={
-            "work": State(
+            "work": AgentState(
+                agent_config=AgentConfig(provider=provider, system_prompt="Do work"),
                 transitions=["done"],
-                agent=AgentConfig(provider=provider, system_prompt="Do work"),
             ),
-            "done": State(terminal=True),
+            "done": TerminalState(),
         },
     )
     async with Runner([wf]) as runner:
@@ -76,23 +63,22 @@ async def test_single_state_to_terminal():
 
 @pytest.mark.asyncio
 async def test_two_agent_handoff():
-    """Implementer → reviewer → done."""
     impl_provider = make_provider([make_transition_response("review", "def foo(): return 42", tool_id="t1")])
     review_provider = make_provider([make_transition_response("done", "Approved: def foo(): return 42", tool_id="t2")])
 
-    wf = Workflow(
+    wf = StateMachineWorkflow(
         name="review",
         initial_state="implement",
         states={
-            "implement": State(
+            "implement": AgentState(
+                agent_config=AgentConfig(provider=impl_provider, system_prompt="Implement"),
                 transitions=["review", "done"],
-                agent=AgentConfig(provider=impl_provider, system_prompt="Implement"),
             ),
-            "review": State(
+            "review": AgentState(
+                agent_config=AgentConfig(provider=review_provider, system_prompt="Review"),
                 transitions=["implement", "done"],
-                agent=AgentConfig(provider=review_provider, system_prompt="Review"),
             ),
-            "done": State(terminal=True),
+            "done": TerminalState(),
         },
     )
 
@@ -106,7 +92,6 @@ async def test_two_agent_handoff():
 
 @pytest.mark.asyncio
 async def test_revision_cycle():
-    """Implementer → reviewer rejects → implementer revises → reviewer approves."""
     impl_provider = make_provider([
         make_transition_response("review", "initial code", tool_id="t1"),
         make_transition_response("review", "revised code", tool_id="t3"),
@@ -116,19 +101,19 @@ async def test_revision_cycle():
         make_transition_response("done", "Approved: revised code", tool_id="t4"),
     ])
 
-    wf = Workflow(
+    wf = StateMachineWorkflow(
         name="review_cycle",
         initial_state="implement",
         states={
-            "implement": State(
+            "implement": AgentState(
+                agent_config=AgentConfig(provider=impl_provider, system_prompt="Implement"),
                 transitions=["review", "done"],
-                agent=AgentConfig(provider=impl_provider, system_prompt="Implement"),
             ),
-            "review": State(
+            "review": AgentState(
+                agent_config=AgentConfig(provider=review_provider, system_prompt="Review"),
                 transitions=["implement", "done"],
-                agent=AgentConfig(provider=review_provider, system_prompt="Review"),
             ),
-            "done": State(terminal=True),
+            "done": TerminalState(),
         },
     )
 
@@ -136,4 +121,4 @@ async def test_revision_cycle():
         result = await runner.run(wf, "Write a function")
 
     assert result.success
-    assert result.steps == 4  # implement → review → implement → review → done
+    assert result.steps == 4

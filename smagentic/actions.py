@@ -48,5 +48,6 @@ class PendingAction:
 
     transitions: list[str]
     prompt: str
+    state_name: str = ""  # The user state name where execution paused
     previous_state_name: str = ""
     previous_state_message: str = ""
