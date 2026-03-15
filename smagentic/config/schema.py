@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, BeforeValidator, Field
 
+from smagentic.context import FileAccess
+from smagentic.fsm import AgentState, StateMachineWorkflow, TerminalState, UserState
 from smagentic.providers.base import Provider
 from smagentic.types import Tool
 from smagentic.workflow import AgentConfig
@@ -42,21 +44,44 @@ def preprocess_tools(raw: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-class StateConfig(BaseModel):
-    transitions: list[str] = Field(default_factory=list)
-    agent: AgentConfig | None = None
-    terminal: bool = False
-    user: bool = False
-    metadata: dict[str, Any] = Field(default_factory=dict)
+class AgentStateConfig(BaseModel):
+    """Config schema for an AgentState."""
+    type: Literal["agent"] = "agent"
+    transitions: list[str]
+    agent_config: AgentConfig
+    turn_limit: int = 20
+    file_access: FileAccess = FileAccess.NONE
 
-    def to_state_kwargs(self) -> dict[str, Any]:
-        return {
-            "transitions": self.transitions,
-            "agent": self.agent,
-            "terminal": self.terminal,
-            "user": self.user,
-            "metadata": self.metadata,
-        }
+    def to_fsm_state(self) -> AgentState:
+        return AgentState(
+            agent_config=self.agent_config,
+            transitions=self.transitions,
+            turn_limit=self.turn_limit,
+            file_access=self.file_access,
+        )
+
+
+class TerminalStateConfig(BaseModel):
+    type: Literal["terminal"] = "terminal"
+
+    def to_fsm_state(self) -> TerminalState:
+        return TerminalState()
+
+
+class UserStateConfig(BaseModel):
+    type: Literal["user"] = "user"
+    transitions: list[str]
+    prompt: str = ""
+    file_access: FileAccess = FileAccess.NONE
+
+    def to_fsm_state(self) -> UserState:
+        return UserState(transitions=self.transitions, prompt=self.prompt, file_access=self.file_access)
+
+
+AnyStateConfig = Annotated[
+    Union[AgentStateConfig, TerminalStateConfig, UserStateConfig],
+    Field(discriminator="type")
+]
 
 
 class WorkflowConfig(BaseModel):
@@ -69,4 +94,12 @@ class WorkflowConfig(BaseModel):
     tools: Annotated[dict[str, Tool], BeforeValidator(preprocess_tools)] = Field(
         default_factory=dict
     )
-    states: dict[str, StateConfig]
+    states: dict[str, AnyStateConfig]
+
+    def to_workflow(self) -> StateMachineWorkflow:
+        return StateMachineWorkflow(
+            name=self.name,
+            description=self.description,
+            initial_state=self.initial_state,
+            states={name: cfg.to_fsm_state() for name, cfg in self.states.items()},
+        )

@@ -1,6 +1,7 @@
 """Tests for config loading."""
 
 from smagentic.config.loader import load_workflow
+from smagentic.fsm import StateMachineWorkflow, AgentState, TerminalState
 from smagentic.providers.anthropic import AnthropicProvider
 
 YAML_LIKE = {
@@ -8,13 +9,14 @@ YAML_LIKE = {
     "initial_state": "implement",
     "states": {
         "implement": {
+            "type": "agent",
             "transitions": ["done"],
-            "agent": {
+            "agent_config": {
                 "provider": {"type": "anthropic", "model": "claude-haiku-4-5-20251001"},
                 "system_prompt": "Do the work then transition.",
             },
         },
-        "done": {"terminal": True},
+        "done": {"type": "terminal"},
     },
 }
 
@@ -26,32 +28,34 @@ YAML_NAMED_PROVIDER = {
     },
     "states": {
         "work": {
+            "type": "agent",
             "transitions": ["done"],
-            "agent": {
+            "agent_config": {
                 "provider": "fast",
                 "system_prompt": "Do the work.",
             },
         },
-        "done": {"terminal": True},
+        "done": {"type": "terminal"},
     },
 }
 
 
 def test_load_workflow_from_dict():
     wf = load_workflow(YAML_LIKE)
-    assert wf.name == "test_wf"
+    assert isinstance(wf, StateMachineWorkflow)
+    assert isinstance(wf.states["implement"], AgentState)
+    assert isinstance(wf.states["done"], TerminalState)
     assert wf.initial_state == "implement"
-    assert "done" in wf.states
-    assert wf.states["done"].terminal is True
-    agent = wf.states["implement"].agent
-    assert agent is not None
-    assert isinstance(agent.provider, AnthropicProvider)
-    assert agent.provider.model == "claude-haiku-4-5-20251001"
+    agent_state = wf.states["implement"]
+    assert isinstance(agent_state, AgentState)
+    assert isinstance(agent_state.agent_config.provider, AnthropicProvider)
+    assert agent_state.agent_config.provider.model == "claude-haiku-4-5-20251001"
 
 
 def test_load_workflow_named_provider():
     wf = load_workflow(YAML_NAMED_PROVIDER)
-    agent = wf.states["work"].agent
-    assert agent is not None
-    assert isinstance(agent.provider, AnthropicProvider)
-    assert agent.provider.model == "claude-haiku-4-5-20251001"
+    assert isinstance(wf, StateMachineWorkflow)
+    agent_state = wf.states["work"]
+    assert isinstance(agent_state, AgentState)
+    assert isinstance(agent_state.agent_config.provider, AnthropicProvider)
+    assert agent_state.agent_config.provider.model == "claude-haiku-4-5-20251001"

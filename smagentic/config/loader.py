@@ -6,15 +6,15 @@ from pathlib import Path
 from typing import Any
 
 from smagentic.config.schema import WorkflowConfig, preprocess_providers, preprocess_tools
+from smagentic.fsm import StateMachineWorkflow
 from smagentic.providers.base import Provider
 from smagentic.types import Tool
-from smagentic.workflow import State, Workflow
 
 
-def load_workflow_file(path: str | Path) -> tuple[Workflow, dict[str, Any]]:
-    """Load a Workflow from a YAML or TOML file.
+def load_workflow_file(path: str | Path) -> tuple[StateMachineWorkflow, dict[str, Any]]:
+    """Load a StateMachineWorkflow from a YAML or TOML file.
 
-    Returns both the Workflow object and the raw config dict. The raw config
+    Returns both the StateMachineWorkflow object and the raw config dict. The raw config
     is stored alongside pending tasks so they can be reconstructed for reply.
     """
     p = Path(path)
@@ -22,8 +22,8 @@ def load_workflow_file(path: str | Path) -> tuple[Workflow, dict[str, Any]]:
     return load_workflow(raw), raw
 
 
-def load_workflow(data: dict[str, Any]) -> Workflow:
-    """Load a Workflow from a plain dict (already parsed from YAML/TOML).
+def load_workflow(data: dict[str, Any]) -> StateMachineWorkflow:
+    """Load a StateMachineWorkflow from a plain dict (already parsed from YAML/TOML).
 
     Providers and tools are parsed first and passed as Pydantic validation
     context so that state configs can reference them by name string.
@@ -42,17 +42,7 @@ def load_workflow(data: dict[str, Any]) -> Workflow:
     # validators can resolve provider/tool name strings to instances
     cfg = WorkflowConfig.model_validate(data, context={"providers": providers, "tools": tools})
 
-    states = {
-        name: State(**state_cfg.to_state_kwargs())
-        for name, state_cfg in cfg.states.items()
-    }
-
-    return Workflow(
-        name=cfg.name,
-        states=states,
-        initial_state=cfg.initial_state,
-        description=cfg.description,
-    )
+    return cfg.to_workflow()
 
 
 def _read_file(path: Path) -> dict[str, Any]:
