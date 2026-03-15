@@ -70,7 +70,7 @@ async def test_agent_transitions_to_user_state(tmp_store):
         result = await runner.run(wf, "Build something")
 
     assert result.status == "pending_input"
-    assert result.final_state == "clarify"
+    assert result.final_state == "implement"
     assert result.pending_prompt is not None
 
     pending_list = tmp_store.list_pending()

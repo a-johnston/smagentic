@@ -254,7 +254,6 @@ class StateMachineWorkflow(WorkflowBase, key="state_machine"):
             return PendingAction(
                 transitions=target.transitions,
                 prompt=target.prompt,
-                state_name=to_state_name,
                 previous_state_name=previous_state_name,
                 previous_state_message=previous_state_message,
             )

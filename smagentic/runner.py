@@ -148,12 +148,9 @@ class Worker:
 
         # action is either NextAction(state=None) [terminal] or PendingAction
         if isinstance(action, PendingAction):
-            # Advance task to the user state so state_name is correct in PendingTask
-            paused_state = action.state_name or task.state_name
-            log.info("[%s] paused at user state '%s'", task.task_id[:8], paused_state)
-            paused_task = task.next_step(paused_state, action.prompt) if action.state_name else task
+            log.info("[%s] paused at state '%s'", task.task_id[:8], task.state_name)
             pending = PendingTask.from_task(
-                task=paused_task,
+                task=task,
                 prompt=action.prompt,
                 transitions=action.transitions,
                 workflow_config=self._workflow_configs.get(task.workflow_name),
@@ -164,7 +161,7 @@ class Worker:
             await self._results.put(TaskResult(
                 task_id=task.task_id,
                 workflow_name=task.workflow_name,
-                final_state=paused_state,
+                final_state=task.state_name,
                 output=action.prompt,
                 context=task.context,
                 steps=task.step,
