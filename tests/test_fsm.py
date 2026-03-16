@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 import pytest
-
-from smagentic.fsm import TerminalState, UserState, AgentState, StateMachineWorkflow
-from smagentic.fsm import MethodState, AgentConfig
-from smagentic.actions import StateResult, NextAction, PendingAction
-from smagentic.queue import StateTask
-from smagentic.context import FileAccess, TaskContext, _set_context
-from pathlib import Path
 from pydantic import PrivateAttr
+
+from smagentic.actions import NextAction, PendingAction, StateResult
+from smagentic.context import FileAccess, TaskContext, _set_context
+from smagentic.fsm import (
+    AgentConfig,
+    AgentState,
+    MethodState,
+    StateMachineWorkflow,
+    TerminalState,
+    UserState,
+)
 from smagentic.providers.base import Provider
+from smagentic.queue import StateTask
 from smagentic.types import CompletionResponse, Message, TextBlock, ToolUseBlock
 
 
@@ -47,7 +52,6 @@ def _make_task() -> StateTask:
 @pytest.mark.asyncio
 async def test_method_state_success(tmp_path):
     """MethodState.execute() calls fn() and returns a StateResult."""
-    from smagentic.actions import StateResult
     token = _set_context(TaskContext(
         task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE
     ))
@@ -254,8 +258,6 @@ def test_smw_next_routes_to_pending_action_on_user_state():
 
 
 def test_smw_next_routes_method_state_success():
-    provider = MockProvider2()
-    config = AgentConfig(provider=provider, system_prompt="")
     wf = StateMachineWorkflow(
         name="test",
         initial_state="validate",
@@ -270,8 +272,6 @@ def test_smw_next_routes_method_state_success():
 
 
 def test_smw_next_routes_method_state_error():
-    provider = MockProvider2()
-    config = AgentConfig(provider=provider, system_prompt="")
     exc = ValueError("bad")
     wf = StateMachineWorkflow(
         name="test",

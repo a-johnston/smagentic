@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field
 
@@ -79,7 +79,7 @@ class UserStateConfig(BaseModel):
 
 
 AnyStateConfig = Annotated[
-    Union[AgentStateConfig, TerminalStateConfig, UserStateConfig],
+    AgentStateConfig | TerminalStateConfig | UserStateConfig,
     Field(discriminator="type")
 ]
 

@@ -6,17 +6,16 @@ them directly; it uses only the shared action types from smagentic.actions.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
 
 from smagentic.actions import NextAction, PendingAction, StateResult
-from smagentic.agent import Agent, _make_transition_tool, _TRANSITION_TOOL_NAME
+from smagentic.agent import _TRANSITION_TOOL_NAME, Agent, _make_transition_tool
 from smagentic.context import FileAccess
 from smagentic.magic import MagicModel
 from smagentic.queue import StateTask
-from smagentic.types import Message, Tool, ToolUseBlock
+from smagentic.types import Message, ToolUseBlock
 from smagentic.workflow import AgentConfig, Workflow
 
 log = logging.getLogger(__name__)
