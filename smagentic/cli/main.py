@@ -179,10 +179,11 @@ def reply(
         err_console.print(f"[red]Error reconstructing workflow:[/red] {exc}")
         raise typer.Exit(1) from exc
 
-    asyncio.run(_resume_task(wf, raw_config, pending, message, to_state))
+    resolved_to_state = to_state or pending.transitions[0]
+    asyncio.run(_resume_task(wf, raw_config, pending, message, resolved_to_state))
 
 
-async def _resume_task(wf, raw_config: dict, pending, message: str, to_state: str | None) -> None:
+async def _resume_task(wf, raw_config: dict, pending, message: str, to_state: str) -> None:
     store = TaskStore()
     async with Runner([wf], store=store, workflow_configs={wf.name: raw_config}) as runner:
         event_task = asyncio.create_task(_print_events(runner))
@@ -208,15 +209,20 @@ def validate(
         err_console.print(f"[red]Error:[/red] file not found: {workflow}")
         raise typer.Exit(1)
     try:
+        from smagentic.fsm import AgentState, MethodState, TerminalState, UserState
         wf, _ = load_workflow_file(workflow)
         console.print(f"[green]Valid[/green] workflow '{wf.name}' with {len(wf.states)} states:")
         for name, state in wf.states.items():
-            if state.terminal:
+            if isinstance(state, TerminalState):
                 label = " [dim][terminal][/dim]"
-            elif state.user:
-                label = " [dim][user][/dim]"
-            else:
+            elif isinstance(state, UserState):
+                label = " [dim][user][/dim] → " + ", ".join(state.transitions)
+            elif isinstance(state, AgentState):
                 label = " → " + ", ".join(state.transitions)
+            elif isinstance(state, MethodState):
+                label = " → " + state.to_state
+            else:
+                label = ""
             console.print(f"  [cyan]{name}[/cyan]{label}")
     except Exception as exc:
         err_console.print(f"[red]Invalid:[/red] {exc}")
