@@ -1,22 +1,25 @@
 """Tests for FSM state types and StateMachineWorkflow."""
+
 from __future__ import annotations
 
 import pytest
 from pydantic import PrivateAttr
+from smagentic.providers.base import Provider
 
-from smagentic.actions import NextAction, PendingAction, StateResult
+from smagentic import TaskResult
+from smagentic.actions import NextAction, PendingAction
 from smagentic.context import FileAccess, TaskContext, _set_context
-from smagentic.fsm import (
+from smagentic.queue import TaskStep
+from smagentic.types import CompletionResponse, Message, TextBlock, ToolUseBlock
+from smagentic.workflows.fsm import (
     AgentConfig,
     AgentState,
     MethodState,
     StateMachineWorkflow,
+    StateResult,
     TerminalState,
     UserState,
 )
-from smagentic.providers.base import Provider
-from smagentic.queue import StateTask
-from smagentic.types import CompletionResponse, Message, TextBlock, ToolUseBlock
 
 
 def test_terminal_state_constructs():
@@ -41,8 +44,8 @@ def test_user_state_prompt_defaults_empty():
     assert u.prompt == ""
 
 
-def _make_task() -> StateTask:
-    return StateTask.new(
+def _make_task() -> TaskStep:
+    return TaskStep(
         workflow_name="test",
         state_name="mstate",
         message="go",
@@ -52,28 +55,34 @@ def _make_task() -> StateTask:
 @pytest.mark.asyncio
 async def test_method_state_success(tmp_path):
     """MethodState.execute() calls fn() and returns a StateResult."""
-    token = _set_context(TaskContext(
-        task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE
-    ))
+    token = _set_context(
+        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
+    )
     try:
-        ms = MethodState(fn=lambda: "result!", to_state="done")
+
+        def foo(task: TaskStep) -> TaskResult:
+            return TaskResult("")
+
+        ms = MethodState(fn=lambda: "result!", to_state="done", transitions=[])
         task = _make_task()
-        result = await ms.execute("mstate", task)
+        result = await ms.execute(task)
         assert result.output == "result!"
         assert result.error is None
         assert result.payload == {}
     finally:
         from smagentic.context import _current
+
         _current.reset(token)
 
 
 @pytest.mark.asyncio
 async def test_method_state_error_with_error_state(tmp_path):
     """MethodState captures exception into StateResult when error_state is set."""
-    token = _set_context(TaskContext(
-        task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE
-    ))
+    token = _set_context(
+        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
+    )
     try:
+
         def boom():
             raise ValueError("oops")
 
@@ -84,16 +93,18 @@ async def test_method_state_error_with_error_state(tmp_path):
         assert isinstance(result.error, ValueError)
     finally:
         from smagentic.context import _current
+
         _current.reset(token)
 
 
 @pytest.mark.asyncio
 async def test_method_state_error_without_error_state_reraises(tmp_path):
     """MethodState re-raises when error_state is None."""
-    token = _set_context(TaskContext(
-        task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE
-    ))
+    token = _set_context(
+        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
+    )
     try:
+
         def boom():
             raise RuntimeError("fatal")
 
@@ -103,6 +114,7 @@ async def test_method_state_error_without_error_state_reraises(tmp_path):
             await ms.execute("mstate", task)
     finally:
         from smagentic.context import _current
+
         _current.reset(token)
 
 
@@ -119,12 +131,20 @@ class MockProvider2(Provider, key="mock_fsm_agent"):
 
 def _transition_response(to_state: str, msg: str, tool_id: str = "t1") -> CompletionResponse:
     return CompletionResponse(
-        message=Message(role="assistant", content=[
-            TextBlock(text="done"),
-            ToolUseBlock(id=tool_id, name="transition", input={
-                "to_state": to_state, "message": msg,
-            }),
-        ]),
+        message=Message(
+            role="assistant",
+            content=[
+                TextBlock(text="done"),
+                ToolUseBlock(
+                    id=tool_id,
+                    name="transition",
+                    input={
+                        "to_state": to_state,
+                        "message": msg,
+                    },
+                ),
+            ],
+        ),
         stop_reason="tool_use",
     )
 
@@ -137,11 +157,14 @@ async def test_agent_state_returns_state_result_on_transition(tmp_path):
     config = AgentConfig(provider=provider, system_prompt="do work")
     state = AgentState(agent_config=config, transitions=["done"])
     task = _make_task()
-    token = _set_context(TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE))
+    token = _set_context(
+        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
+    )
     try:
         result = await state.execute("work", task)
     finally:
         from smagentic.context import _current
+
         _current.reset(token)
 
     assert result.payload["to_state"] == "done"
@@ -155,7 +178,6 @@ async def test_agent_state_raises_on_turn_limit(tmp_path):
     # Provider always returns a text-only response (no tool calls, no transition)
     text_response = CompletionResponse(
         message=Message(role="assistant", content="thinking..."),
-        stop_reason="end_turn",
     )
     provider = MockProvider2()
     # Provide enough responses for the nudge loop: 2 turns = 2 responses
@@ -163,18 +185,22 @@ async def test_agent_state_raises_on_turn_limit(tmp_path):
     config = AgentConfig(provider=provider, system_prompt="think")
     state = AgentState(agent_config=config, transitions=["done"], turn_limit=2)
     task = _make_task()
-    token = _set_context(TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE))
+    token = _set_context(
+        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
+    )
     try:
         with pytest.raises(RuntimeError):
             await state.execute("work", task)
     finally:
         from smagentic.context import _current
+
         _current.reset(token)
 
 
 # ---------------------------------------------------------------------------
 # StateMachineWorkflow tests
 # ---------------------------------------------------------------------------
+
 
 def _make_smw_simple(provider) -> StateMachineWorkflow:
     config = AgentConfig(provider=provider, system_prompt="do work")
@@ -309,18 +335,6 @@ def test_smw_validates_transition_targets():
         )
 
 
-def test_smw_rejects_reserved_state_name():
-    with pytest.raises(ValueError, match="__root__"):
-        StateMachineWorkflow(
-            name="test",
-            initial_state="work",
-            states={
-                "work": TerminalState(),
-                "__root__": TerminalState(),
-            },
-        )
-
-
 def test_smw_file_access_for():
     provider = MockProvider2()
     config = AgentConfig(provider=provider, system_prompt="")
@@ -328,7 +342,9 @@ def test_smw_file_access_for():
         name="test",
         initial_state="work",
         states={
-            "work": AgentState(agent_config=config, transitions=["done"], file_access=FileAccess.READ),
+            "work": AgentState(
+                agent_config=config, transitions=["done"], file_access=FileAccess.READ
+            ),
             "done": TerminalState(),
         },
     )

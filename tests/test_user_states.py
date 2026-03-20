@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 from pydantic import PrivateAttr
-
 from smagentic.fsm import AgentConfig, AgentState, StateMachineWorkflow, TerminalState, UserState
 from smagentic.providers.base import Provider
+
 from smagentic.runner import Runner
 from smagentic.store import TaskStore
 from smagentic.types import CompletionResponse, Message, TextBlock, ToolUseBlock
@@ -35,12 +35,16 @@ def make_transition(to_state: str, message: str, tool_id: str = "t1") -> Complet
             role="assistant",
             content=[
                 TextBlock(text="OK."),
-                ToolUseBlock(id=tool_id, name="transition", input={
-                    "to_state": to_state, "message": message,
-                }),
+                ToolUseBlock(
+                    id=tool_id,
+                    name="transition",
+                    input={
+                        "to_state": to_state,
+                        "message": message,
+                    },
+                ),
             ],
         ),
-        stop_reason="tool_use",
     )
 
 
@@ -83,7 +87,9 @@ async def test_agent_transitions_to_user_state(tmp_store):
 async def test_resume_from_user_state(tmp_store):
     """A task paused at a user state can be resumed with a human reply."""
     first_provider = make_provider([make_transition("clarify", "What language?", tool_id="t1")])
-    second_provider = make_provider([make_transition("done", "Here is the Python implementation", tool_id="t2")])
+    second_provider = make_provider(
+        [make_transition("done", "Here is the Python implementation", tool_id="t2")]
+    )
 
     def make_wf(impl_provider):
         return StateMachineWorkflow(
@@ -173,10 +179,10 @@ async def test_user_state_clears_from_store_on_resume(tmp_store):
 
 def test_pending_task_has_previous_state_fields(tmp_path):
     """PendingTask stores previous_state_name and previous_state_message."""
+    from smagentic.queue import TaskStep
     from smagentic.store import PendingTask
-    from smagentic.queue import StateTask
 
-    task = StateTask.new(workflow_name="wf", state_name="clarify", message="go")
+    task = TaskStep.new(workflow_name="wf", state_name="clarify", message="go")
     pending = PendingTask.from_task(
         task=task,
         prompt="What next?",

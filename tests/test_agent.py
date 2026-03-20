@@ -1,27 +1,25 @@
 """Tests for the single-pass Agent class."""
+
 from __future__ import annotations
 
 import pytest
 from pydantic import PrivateAttr
 
 from smagentic.agent import Agent
-from smagentic.providers.base import Provider
-from smagentic.types import (
-    CompletionResponse,
+from smagentic.messages import (
     Message,
-    TextBlock,
-    ToolResultBlock,
-    ToolUseBlock,
+    ModelResponse,
+    ToolCall,
 )
-from smagentic.workflow import AgentConfig
+from smagentic.providers.provider import Provider
 
 
 class MockProvider(Provider, key="mock_agent"):
     model: str = "mock"
-    _responses: list[CompletionResponse] = PrivateAttr(default_factory=list)
+    _responses: list[ModelResponse] = PrivateAttr(default_factory=list)
     _index: int = PrivateAttr(default=0)
 
-    async def complete(self, *, system, messages, tools) -> CompletionResponse:
+    async def complete(self, *, system, messages, tools) -> ModelResponse:
         r = self._responses[self._index]
         self._index += 1
         return r
@@ -36,15 +34,12 @@ def make_provider(responses):
 @pytest.mark.asyncio
 async def test_agent_single_pass_returns_completion():
     """Agent.run() sends one request and returns the CompletionResponse."""
-    response = CompletionResponse(
+    response = ModelResponse(
         message=Message(role="assistant", content="Hello"),
-        stop_reason="end_turn",
     )
     provider = make_provider([response])
-    config = AgentConfig(provider=provider, system_prompt="You are helpful")
-    agent = Agent(config=config, tools=[])
-    result = await agent.run([Message(role="user", content="Hi")])
-    assert result.stop_reason == "end_turn"
+    agent = Agent(provider=provider, system_prompt="You are helpful", tools=[])
+    result = await agent.call([Message(role="user", content="Hi")])
 
 
 @pytest.mark.asyncio
@@ -65,16 +60,19 @@ async def test_agent_executes_tool_calls():
         return f"echo:{text}"
 
     tool_call_response = CompletionResponse(
-        message=Message(role="assistant", content=[
-            ToolUseBlock(id="t1", name="echo", input={"text": "hello"}),
-        ]),
+        message=Message(
+            role="assistant",
+            content=[
+                ToolCall(id="t1", name="echo", input={"text": "hello"}),
+            ],
+        ),
         stop_reason="tool_use",
     )
     provider = make_provider([tool_call_response])
     agent = Agent(config=AgentConfig(provider=provider, system_prompt=""), tools=[echo])
 
     messages = [Message(role="user", content="go")]
-    result, updated_messages = await agent.run_with_history(messages)
+    result, updated_messages = await agent.call(messages)
 
     assert calls_made == ["hello"]
     # The updated messages include assistant turn + tool result

@@ -1,11 +1,12 @@
 """Integration-style tests using a mock provider."""
+
 from __future__ import annotations
 
 import pytest
 from pydantic import PrivateAttr
-
 from smagentic.fsm import AgentConfig, AgentState, StateMachineWorkflow, TerminalState
 from smagentic.providers.base import Provider
+
 from smagentic.runner import Runner
 from smagentic.types import CompletionResponse, Message, TextBlock, ToolUseBlock
 
@@ -27,15 +28,24 @@ def make_provider(responses):
     return p
 
 
-def make_transition_response(to_state: str, message: str, tool_id: str = "t1") -> CompletionResponse:
+def make_transition_response(
+    to_state: str, message: str, tool_id: str = "t1"
+) -> CompletionResponse:
     return CompletionResponse(
-        message=Message(role="assistant", content=[
-            TextBlock(text="Done."),
-            ToolUseBlock(id=tool_id, name="transition", input={
-                "to_state": to_state, "message": message,
-            }),
-        ]),
-        stop_reason="tool_use",
+        message=Message(
+            role="assistant",
+            content=[
+                TextBlock(text="Done."),
+                ToolUseBlock(
+                    id=tool_id,
+                    name="transition",
+                    input={
+                        "to_state": to_state,
+                        "message": message,
+                    },
+                ),
+            ],
+        ),
     )
 
 
@@ -63,8 +73,12 @@ async def test_single_state_to_terminal():
 
 @pytest.mark.asyncio
 async def test_two_agent_handoff():
-    impl_provider = make_provider([make_transition_response("review", "def foo(): return 42", tool_id="t1")])
-    review_provider = make_provider([make_transition_response("done", "Approved: def foo(): return 42", tool_id="t2")])
+    impl_provider = make_provider(
+        [make_transition_response("review", "def foo(): return 42", tool_id="t1")]
+    )
+    review_provider = make_provider(
+        [make_transition_response("done", "Approved: def foo(): return 42", tool_id="t2")]
+    )
 
     wf = StateMachineWorkflow(
         name="review",
@@ -92,14 +106,18 @@ async def test_two_agent_handoff():
 
 @pytest.mark.asyncio
 async def test_revision_cycle():
-    impl_provider = make_provider([
-        make_transition_response("review", "initial code", tool_id="t1"),
-        make_transition_response("review", "revised code", tool_id="t3"),
-    ])
-    review_provider = make_provider([
-        make_transition_response("implement", "Please improve error handling", tool_id="t2"),
-        make_transition_response("done", "Approved: revised code", tool_id="t4"),
-    ])
+    impl_provider = make_provider(
+        [
+            make_transition_response("review", "initial code", tool_id="t1"),
+            make_transition_response("review", "revised code", tool_id="t3"),
+        ]
+    )
+    review_provider = make_provider(
+        [
+            make_transition_response("implement", "Please improve error handling", tool_id="t2"),
+            make_transition_response("done", "Approved: revised code", tool_id="t4"),
+        ]
+    )
 
     wf = StateMachineWorkflow(
         name="review_cycle",

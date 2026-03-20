@@ -1,61 +1,34 @@
-"""Task queue — serializable units of work passed between states."""
-
-from __future__ import annotations
-
 import asyncio
-import uuid
-from dataclasses import dataclass, field
-from typing import Any
+from abc import abstractmethod
+
+from smagentic.magic import MagicModel
+from smagentic.task import TaskStep
 
 
-@dataclass
-class StateTask:
-    """A single unit of work: run the agent for `state_name` with `message`."""
-    task_id: str
-    workflow_name: str
-    state_name: str
-    message: str
-    context: dict[str, Any] = field(default_factory=dict)
-    # Monotonically increasing step counter for observability
-    step: int = 0
+class StateQueue(MagicModel):
+    @abstractmethod
+    async def put(self, task: TaskStep) -> None:
+        raise NotImplementedError
 
-    @staticmethod
-    def new(
-        workflow_name: str,
-        state_name: str,
-        message: str,
-        context: dict[str, Any] | None = None,
-        task_id: str | None = None,
-    ) -> StateTask:
-        return StateTask(
-            task_id=task_id or str(uuid.uuid4()),
-            workflow_name=workflow_name,
-            state_name=state_name,
-            message=message,
-            context=context or {},
-        )
+    @abstractmethod
+    async def get(self) -> TaskStep | None:
+        """Return the next task, or None if the queue has been shut down."""
+        raise NotImplementedError
 
-    def next_step(
-        self,
-        state_name: str,
-        message: str,
-        context_updates: dict[str, Any] | None = None,
-    ) -> StateTask:
-        """Produce a successor StateTask after a transition."""
-        new_context = dict(self.context)
-        if context_updates:
-            new_context.update(context_updates)
-        return StateTask(
-            task_id=self.task_id,
-            workflow_name=self.workflow_name,
-            state_name=state_name,
-            message=message,
-            context=new_context,
-            step=self.step + 1,
-        )
+    @abstractmethod
+    async def mark_done(self, task: TaskStep) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def shutdown(self) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def __len__(self) -> int:
+        raise NotImplementedError
 
 
-class StateQueue:
+class MemoryStateQueue(StateQueue):
     """In-memory async queue of StateTasks.
 
     This is intentionally minimal for the MVP. In production you'd swap this
@@ -64,21 +37,22 @@ class StateQueue:
     """
 
     def __init__(self) -> None:
-        self._q: asyncio.Queue[StateTask | None] = asyncio.Queue()
+        self._q: asyncio.Queue[TaskStep | None] = asyncio.Queue()
 
-    async def put(self, task: StateTask) -> None:
+    async def put(self, task: TaskStep) -> None:
         await self._q.put(task)
 
-    async def get(self) -> StateTask | None:
-        """Return the next task, or None if the queue has been shut down."""
-        return await self._q.get()
+    async def get(self) -> TaskStep | None:
+        try:
+            return await self._q.get()
+        except asyncio.QueueShutDown:
+            return None
 
-    def task_done(self) -> None:
+    async def task_done(self, task: TaskStep) -> None:
         self._q.task_done()
 
     async def shutdown(self) -> None:
-        """Signal workers to stop by enqueueing a sentinel."""
-        await self._q.put(None)
+        self._q.shutdown()
 
-    def qsize(self) -> int:
+    def __len__(self) -> int:
         return self._q.qsize()

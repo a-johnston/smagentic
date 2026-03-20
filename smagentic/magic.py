@@ -1,9 +1,11 @@
 import re
+from collections.abc import Callable
 from typing import Any, Self
 
 from pydantic import (
     BaseModel,
     Field,
+    ValidationInfo,
     ValidatorFunctionWrapHandler,
     model_validator,
 )
@@ -147,8 +149,30 @@ class MagicModel(BaseModel):
                 raise ValueError(f"Tried to instantiate {cls.__name__} with {discriminator}={key}")
         return handler(data)
 
+    @classmethod
     def model_dump(self, **kwargs) -> dict[str, Any]:
         return super().model_dump(serialize_as_any=True, **kwargs)
 
     def model_dump_json(self, **kwargs) -> str:
         return super().model_dump_json(serialize_as_any=True, **kwargs)
+
+
+def get_named_submodel_resolver(context_key: str) -> Callable:
+    """Resolves names to instances registered in the current ValidationInfo context. If the field
+    value is a string, tries to resolve that name. If the value is a tuple or list, tries to resolve
+    each value of the collection and returns a new collection. Otherwise, returns the original value.
+    A ValueError is raise if the field contains a string value which does not match a registered name.
+    """
+
+    def _resolver(v: Any, info: ValidationInfo) -> Any:
+        if isinstance(v, str):
+            instances: dict[str, Any] = (info.context or {}).get(context_key, {})
+            if v not in instances:
+                msg = f"Unknown {info.field_name} '{v}'. Available: {sorted(instances)}"
+                raise ValueError(msg)
+            return instances[v]
+        elif isinstance(v, (tuple, list)):
+            return type(v)(_resolver(vv, info) for vv in v)
+        return v
+
+    return _resolver
