@@ -1,316 +1,193 @@
-"""Tests for FSM state types and StateMachineWorkflow."""
-
-from __future__ import annotations
-
 import pytest
-from pydantic import PrivateAttr
-from smagentic.providers.base import Provider
 
-from smagentic import TaskResult
 from smagentic.actions import NextAction, PendingAction
-from smagentic.context import FileAccess, TaskContext, _set_context
-from smagentic.queue import TaskStep
-from smagentic.types import CompletionResponse, Message, TextBlock, ToolUseBlock
+from smagentic.agent import Agent
+from smagentic.messages import (
+    AssistantMessage,
+    TextContent,
+    ToolCall,
+)
+from smagentic.queue import PendingTaskStep
+from smagentic.task import FinalizedTaskStep
 from smagentic.workflows.fsm import (
-    AgentConfig,
     AgentState,
     MethodState,
     StateMachineWorkflow,
-    StateResult,
     TerminalState,
     UserState,
 )
 
-
-def test_terminal_state_constructs():
-    t = TerminalState()
-    assert t is not None
+from .helpers import MockProvider
 
 
-def test_terminal_state_has_no_execute():
-    t = TerminalState()
-    assert not hasattr(t, "execute")
-
-
-def test_user_state_fields():
-    u = UserState(transitions=["implement", "done"], prompt="What next?")
-    assert u.transitions == ["implement", "done"]
-    assert u.prompt == "What next?"
-    assert u.file_access.value == "none"
-
-
-def test_user_state_prompt_defaults_empty():
-    u = UserState(transitions=["a"])
-    assert u.prompt == ""
-
-
-def _make_task() -> TaskStep:
-    return TaskStep(
-        workflow_name="test",
-        state_name="mstate",
-        message="go",
-    )
+def _make_task() -> PendingTaskStep:
+    return FinalizedTaskStep.create_initial("test", "").next_task("state")
 
 
 @pytest.mark.asyncio
-async def test_method_state_success(tmp_path):
-    """MethodState.execute() calls fn() and returns a StateResult."""
-    token = _set_context(
-        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
-    )
-    try:
+async def test_method_state_success():
+    def foo():
+        return "result!"
 
-        def foo(task: TaskStep) -> TaskResult:
-            return TaskResult("")
-
-        ms = MethodState(fn=lambda: "result!", to_state="done", transitions=[])
-        task = _make_task()
-        result = await ms.execute(task)
-        assert result.output == "result!"
-        assert result.error is None
-        assert result.payload == {}
-    finally:
-        from smagentic.context import _current
-
-        _current.reset(token)
+    ms = MethodState(fn=foo, to_state="done")
+    result = await ms.execute(_make_task())
+    assert result.state_name == "done"
+    assert result.previous.message == "result!"
+    assert result.previous.exception is None
 
 
 @pytest.mark.asyncio
 async def test_method_state_error_with_error_state(tmp_path):
-    """MethodState captures exception into StateResult when error_state is set."""
-    token = _set_context(
-        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
-    )
-    try:
+    def boom():
+        raise ValueError("oops")
 
-        def boom():
-            raise ValueError("oops")
-
-        ms = MethodState(fn=boom, to_state="done", error_state="handle_error")
-        task = _make_task()
-        result = await ms.execute("mstate", task)
-        assert result.error is not None
-        assert isinstance(result.error, ValueError)
-    finally:
-        from smagentic.context import _current
-
-        _current.reset(token)
+    ms = MethodState(fn=boom, to_state="done", error_state="handle_error")
+    result = await ms.execute(_make_task())
+    assert result.state_name == "handle_error"
+    assert result.previous.message == ""
+    assert str(result.previous.exception) == "ValueError('oops')"
 
 
 @pytest.mark.asyncio
-async def test_method_state_error_without_error_state_reraises(tmp_path):
-    """MethodState re-raises when error_state is None."""
-    token = _set_context(
-        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
-    )
-    try:
+async def test_method_state_error_without_error_state_finishes(tmp_path):
+    def boom():
+        raise RuntimeError("fatal")
 
-        def boom():
-            raise RuntimeError("fatal")
-
-        ms = MethodState(fn=boom, to_state="done")
-        task = _make_task()
-        with pytest.raises(RuntimeError, match="fatal"):
-            await ms.execute("mstate", task)
-    finally:
-        from smagentic.context import _current
-
-        _current.reset(token)
+    state = MethodState(fn=boom, to_state="done")
+    step = await state.execute(_make_task())
+    assert isinstance(step, FinalizedTaskStep)
+    assert step.state_name == "state"
+    assert step.exception == "RuntimeError('fatal')"
 
 
-class MockProvider2(Provider, key="mock_fsm_agent"):
-    model: str = "mock"
-    _responses: list[CompletionResponse] = PrivateAttr(default_factory=list)
-    _index: int = PrivateAttr(default=0)
-
-    async def complete(self, *, system, messages, tools) -> CompletionResponse:
-        r = self._responses[self._index]
-        self._index += 1
-        return r
-
-
-def _transition_response(to_state: str, msg: str, tool_id: str = "t1") -> CompletionResponse:
-    return CompletionResponse(
-        message=Message(
-            role="assistant",
-            content=[
-                TextBlock(text="done"),
-                ToolUseBlock(
-                    id=tool_id,
-                    name="transition",
-                    input={
-                        "to_state": to_state,
-                        "message": msg,
-                    },
-                ),
-            ],
-        ),
-        stop_reason="tool_use",
+def _transition_response(to_state: str, msg: str, tool_id: str = "t1") -> AssistantMessage:
+    return AssistantMessage(
+        content=[
+            TextContent(text="done"),
+            ToolCall(
+                id=tool_id,
+                name="transition",
+                kwargs={
+                    "to_state": to_state,
+                    "message": msg,
+                },
+            ),
+        ],
     )
 
 
 @pytest.mark.asyncio
 async def test_agent_state_returns_state_result_on_transition(tmp_path):
-    """AgentState.execute() returns StateResult with to_state in payload."""
-    provider = MockProvider2()
-    provider._responses = [_transition_response("done", "finished")]
-    config = AgentConfig(provider=provider, system_prompt="do work")
-    state = AgentState(agent_config=config, transitions=["done"])
-    task = _make_task()
-    token = _set_context(
-        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
-    )
-    try:
-        result = await state.execute("work", task)
-    finally:
-        from smagentic.context import _current
+    provider = MockProvider(responses=[_transition_response("done", "finished")])
+    agent = Agent(provider=provider, system_prompt="be good")
+    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
+    result = await state.execute(_make_task())
 
-        _current.reset(token)
-
-    assert result.payload["to_state"] == "done"
-    assert result.payload["transition_message"] == "finished"
-    assert result.error is None
+    assert result.state_name == "done"
+    assert result.previous.message == "finished"
+    assert result.previous.exception is None
 
 
 @pytest.mark.asyncio
-async def test_agent_state_raises_on_turn_limit(tmp_path):
-    """AgentState raises RuntimeError when turn_limit is exceeded."""
+async def test_agent_state_raises_on_hint_limit(tmp_path):
     # Provider always returns a text-only response (no tool calls, no transition)
-    text_response = CompletionResponse(
-        message=Message(role="assistant", content="thinking..."),
-    )
-    provider = MockProvider2()
-    # Provide enough responses for the nudge loop: 2 turns = 2 responses
-    provider._responses = [text_response] * 10
-    config = AgentConfig(provider=provider, system_prompt="think")
-    state = AgentState(agent_config=config, transitions=["done"], turn_limit=2)
-    task = _make_task()
-    token = _set_context(
-        TaskContext(task_id="t1", scratch_dir=tmp_path, file_access=FileAccess.NONE)
-    )
-    try:
-        with pytest.raises(RuntimeError):
-            await state.execute("work", task)
-    finally:
-        from smagentic.context import _current
-
-        _current.reset(token)
-
-
-# ---------------------------------------------------------------------------
-# StateMachineWorkflow tests
-# ---------------------------------------------------------------------------
+    text_response = AssistantMessage(content=[TextContent(text="thinking...")])
+    provider = MockProvider(responses=[text_response] * (AgentState.MAX_HINTS + 1))
+    agent = Agent(provider=provider, system_prompt="be good")
+    state = AgentState(agent=agent, transitions=["done"], state_prompt="think")
+    with pytest.raises(RuntimeError, match="AgentState did not exit correctly"):
+        await state.execute(_make_task())
 
 
 def _make_smw_simple(provider) -> StateMachineWorkflow:
-    config = AgentConfig(provider=provider, system_prompt="do work")
+    agent = Agent(provider=provider, system_prompt="be good")
     return StateMachineWorkflow(
         name="test",
         initial_state="work",
         states={
-            "work": AgentState(agent_config=config, transitions=["done"]),
+            "work": AgentState(agent=agent, state_prompt="do work", transitions=["done"]),
             "done": TerminalState(),
         },
     )
 
 
 def test_smw_initial_action():
-    provider = MockProvider2()
-    wf = _make_smw_simple(provider)
-    action = wf.initial_action("hello", {})
-    assert action.state == "work"
-    assert action.message == "hello"
+    workflow = _make_smw_simple(MockProvider())
+    task = workflow.get_initial_step("foo")
+    assert task.state_name == "work"
+    assert task.previous.message == "foo"
+
+
+@pytest.mark.asyncio
+async def test_smw_next_routes_agent_to_terminal():
+    transition = _transition_response("done", "finished")
+    workflow = _make_smw_simple(MockProvider(responses=[transition]))
+    action = await workflow.process_step(workflow.get_initial_step("foo"))
     assert isinstance(action, NextAction)
+    assert action.task.state_name == "done"
+    assert action.task.previous.message == "finished"
 
 
-def test_smw_next_routes_agent_to_terminal():
-    provider = MockProvider2()
-    wf = _make_smw_simple(provider)
-    result = StateResult(
-        state_name="work",
-        output="done",
-        payload={"to_state": "done", "transition_message": "finished"},
-    )
-    action = wf.next({"work": result})
-    assert isinstance(action, NextAction)
-    assert action.state is None  # done is TerminalState
-
-
-def test_smw_next_routes_agent_to_agent():
-    provider = MockProvider2()
-    config = AgentConfig(provider=provider, system_prompt="")
-    wf = StateMachineWorkflow(
-        name="test",
-        initial_state="a",
-        states={
-            "a": AgentState(agent_config=config, transitions=["b"]),
-            "b": AgentState(agent_config=config, transitions=["done"]),
-            "done": TerminalState(),
-        },
-    )
-    result = StateResult(
-        state_name="a",
-        output="handoff",
-        payload={"to_state": "b", "transition_message": "handoff"},
-    )
-    action = wf.next({"a": result})
-    assert action.state == "b"
-    assert action.message == "handoff"
-
-
-def test_smw_next_routes_to_pending_action_on_user_state():
-    provider = MockProvider2()
-    config = AgentConfig(provider=provider, system_prompt="")
-    wf = StateMachineWorkflow(
+@pytest.mark.asyncio
+async def test_smw_next_routes_to_pending_action_on_user_state():
+    provider = MockProvider(responses=[_transition_response("clarify", "Need clarification")])
+    agent = Agent(provider=provider, system_prompt="be good")
+    agent_state = AgentState(agent=agent, state_prompt="do work", transitions=["clarify", "done"])
+    workflow = StateMachineWorkflow(
         name="test",
         initial_state="work",
         states={
-            "work": AgentState(agent_config=config, transitions=["clarify"]),
+            "work": agent_state,
             "clarify": UserState(transitions=["work"], prompt="What do you need?"),
             "done": TerminalState(),
         },
     )
-    result = StateResult(
-        state_name="work",
-        output="Need clarification",
-        payload={"to_state": "clarify", "transition_message": "Need clarification"},
-    )
-    action = wf.next({"work": result})
+    action = await workflow.process_step(workflow.get_initial_step("foo"))
     assert isinstance(action, PendingAction)
-    assert action.transitions == ["work"]
     assert action.prompt == "What do you need?"
-    assert action.previous_state_name == "work"
-    assert action.previous_state_message == "Need clarification"
+    assert action.transitions == ["work"]
+    assert action.task.previous.state_name == "work"
+    assert action.task.previous.message == "Need clarification"
 
 
-def test_smw_next_routes_method_state_success():
-    wf = StateMachineWorkflow(
+@pytest.mark.asyncio
+async def test_smw_next_routes_method_state_success():
+    def is_ok() -> str:
+        return "ok"
+
+    workflow = StateMachineWorkflow(
         name="test",
         initial_state="validate",
         states={
-            "validate": MethodState(fn=lambda: "ok", to_state="done"),
+            "validate": MethodState(fn=is_ok, to_state="done"),
             "done": TerminalState(),
         },
     )
-    result = StateResult(state_name="validate", output="ok")
-    action = wf.next({"validate": result})
-    assert action.state is None  # done is TerminalState
+    action = await workflow.process_step(workflow.get_initial_step("is it ok?"))
+    assert isinstance(action, NextAction)
+    assert action.task.state_name == "done"
+    assert action.task.previous.message == "ok"
 
 
-def test_smw_next_routes_method_state_error():
-    exc = ValueError("bad")
-    wf = StateMachineWorkflow(
+@pytest.mark.asyncio
+async def test_smw_next_routes_method_state_error():
+    def is_bad() -> str:
+        raise ValueError("bad")
+
+    workflow = StateMachineWorkflow(
         name="test",
         initial_state="validate",
         states={
-            "validate": MethodState(fn=lambda: "ok", to_state="done", error_state="handle"),
+            "validate": MethodState(fn=is_bad, to_state="done", error_state="handle"),
             "done": TerminalState(),
             "handle": TerminalState(),
         },
     )
-    result = StateResult(state_name="validate", output="", error=exc)
-    action = wf.next({"validate": result})
-    assert action.state is None  # handle is also TerminalState
+    action = await workflow.process_step(workflow.get_initial_step("is it ok?"))
+    assert isinstance(action, NextAction)
+    assert action.task.state_name == "handle"
+    assert action.task.previous.message == ""
+    assert action.task.previous.exception == "ValueError('bad')"
 
 
 def test_smw_validates_initial_state():
@@ -323,30 +200,14 @@ def test_smw_validates_initial_state():
 
 
 def test_smw_validates_transition_targets():
-    provider = MockProvider2()
-    config = AgentConfig(provider=provider, system_prompt="")
+    agent = Agent(provider=MockProvider(), system_prompt="be good")
     with pytest.raises(ValueError, match="unknown state"):
         StateMachineWorkflow(
             name="test",
             initial_state="work",
             states={
-                "work": AgentState(agent_config=config, transitions=["nonexistent"]),
+                "work": AgentState(
+                    agent=agent, state_prompt="do work", transitions=["nonexistent"]
+                ),
             },
         )
-
-
-def test_smw_file_access_for():
-    provider = MockProvider2()
-    config = AgentConfig(provider=provider, system_prompt="")
-    wf = StateMachineWorkflow(
-        name="test",
-        initial_state="work",
-        states={
-            "work": AgentState(
-                agent_config=config, transitions=["done"], file_access=FileAccess.READ
-            ),
-            "done": TerminalState(),
-        },
-    )
-    assert wf.file_access_for("work") == FileAccess.READ
-    assert wf.file_access_for("done") == FileAccess.NONE

@@ -2,21 +2,21 @@ import asyncio
 from abc import abstractmethod
 
 from smagentic.magic import MagicModel
-from smagentic.task import TaskStep
+from smagentic.task import PendingTaskStep
 
 
 class StateQueue(MagicModel):
     @abstractmethod
-    async def put(self, task: TaskStep) -> None:
+    async def put(self, task: PendingTaskStep) -> None:
         raise NotImplementedError
 
     @abstractmethod
-    async def get(self) -> TaskStep | None:
+    async def get(self) -> PendingTaskStep | None:
         """Return the next task, or None if the queue has been shut down."""
         raise NotImplementedError
 
     @abstractmethod
-    async def mark_done(self, task: TaskStep) -> None:
+    async def mark_done(self, task: PendingTaskStep) -> None:
         raise NotImplementedError
 
     @abstractmethod
@@ -37,18 +37,18 @@ class MemoryStateQueue(StateQueue):
     """
 
     def __init__(self) -> None:
-        self._q: asyncio.Queue[TaskStep | None] = asyncio.Queue()
+        self._q: asyncio.Queue[PendingTaskStep | None] = asyncio.Queue()
 
-    async def put(self, task: TaskStep) -> None:
+    async def put(self, task: PendingTaskStep) -> None:
         await self._q.put(task)
 
-    async def get(self) -> TaskStep | None:
+    async def get(self) -> PendingTaskStep | None:
         try:
             return await self._q.get()
         except asyncio.QueueShutDown:
             return None
 
-    async def task_done(self, task: TaskStep) -> None:
+    async def mark_done(self, task: PendingTaskStep) -> None:
         self._q.task_done()
 
     async def shutdown(self) -> None:

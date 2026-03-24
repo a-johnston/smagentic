@@ -1,8 +1,10 @@
-from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 from uuid import uuid4
 
+from pydantic import Field
+
+from smagentic.magic import MagicModel
 from smagentic.util import format_exc
 
 
@@ -12,59 +14,71 @@ class TaskStatus(Enum):
     PENDING_INPUT = 3
 
 
-@dataclass
-class TaskResult:
+class TaskResult(MagicModel):
     task_id: str
     workflow_name: str
     final_step: FinalizedTaskStep
     status: TaskStatus
 
 
-@dataclass(kw_only=True)
-class TaskStepBase:
+class TaskStep(MagicModel):
     workflow_name: str
     state_name: str
-    task_id: str = field(default_factory=lambda: str(uuid4()))
-    step_id: str = field(default_factory=lambda: str(uuid4()))
+    task_id: str = Field(default_factory=lambda: str(uuid4()))
+    step_id: str = Field(default_factory=lambda: str(uuid4()))
     step: int = 0
-    previous: FinalizedTaskStep | None = None
+    maybe_previous: FinalizedTaskStep | None = None
+
+    @property
+    def previous(self) -> FinalizedTaskStep:
+        if not self.maybe_previous:
+            raise ValueError("No previous step")
+        return self.maybe_previous
 
     def short_id(self) -> str:
         return self.task_id[:8] + ":" + self.step_id[:8]
 
 
-@dataclass(kw_only=True)
-class TaskStep(TaskStepBase):
+class PendingTaskStep(TaskStep):
     def get_context(self) -> dict[str, Any]:
-        return self.previous.context if self.previous else {}
+        return self.previous.context
 
     def finalize(
         self,
         message: str,
-        exception: Exception | None = None,
+        exception: BaseException | None = None,
         context_updates: dict[str, Any] | None = None,
     ) -> FinalizedTaskStep:
+        dump = self.model_dump()
+        dump.pop(self.get_class_discriminator(), None)
         return FinalizedTaskStep(
-            **asdict(self),
+            **dump,
             message=message,
             exception=format_exc(exception),
             context={**self.get_context(), **(context_updates or {})},
         )
 
 
-@dataclass(kw_only=True)
-class FinalizedTaskStep(TaskStepBase):
+class FinalizedTaskStep(TaskStep):
     message: str
-    exception: str | None = field(default=None)
-    context: dict[str, Any] = field(default_factory=dict)
+    exception: str | None = Field(default=None)
+    context: dict[str, Any] = Field(default_factory=dict)
 
-    def next_task(self, next_state_name: str) -> TaskStep:
-        return TaskStep(
+    @classmethod
+    def create_initial(cls, workflow_name: str, message: str) -> FinalizedTaskStep:
+        return FinalizedTaskStep(
+            workflow_name=workflow_name,
+            state_name="",
+            message=message,
+        )
+
+    def next_task(self, next_state_name: str) -> PendingTaskStep:
+        return PendingTaskStep(
             task_id=self.task_id,
             workflow_name=self.workflow_name,
             state_name=next_state_name,
             step=self.step + 1,
-            previous=self,
+            maybe_previous=self,
         )
 
     def into_result(self) -> TaskResult:

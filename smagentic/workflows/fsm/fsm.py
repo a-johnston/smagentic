@@ -2,7 +2,7 @@ import logging
 from typing import Any
 
 from smagentic.actions import Action, NextAction, PendingAction, StopAction
-from smagentic.queue import TaskStep
+from smagentic.queue import PendingTaskStep
 from smagentic.task import FinalizedTaskStep
 from smagentic.workflows.fsm.states import State, UserState
 from smagentic.workflows.workflow import Workflow
@@ -27,28 +27,27 @@ class StateMachineWorkflow(Workflow):
                     msg = f"State '{state_name}' has transition to unknown state '{target}'"
                     raise ValueError(msg)
 
-    def initial_step(self, message: str, context: dict[str, Any]) -> TaskStep:
-        return FinalizedTaskStep(
-            workflow_name=self.name,
-            state_name="",
-            message=message,
-            context=context,
-        ).next_task(self.initial_state)
+    def get_initial_step(
+        self, message: str, context: dict[str, Any] | None = None
+    ) -> PendingTaskStep:
+        return FinalizedTaskStep.create_initial(self.name, message).next_task(self.initial_state)
 
-    async def process_task(self, task: TaskStep) -> Action:
-        if task.workflow_name != self.name:
-            raise ValueError(f"Mismatched workflow names {task.workflow_name} != {self.name}")
-        if task.state_name not in self.states:
-            raise ValueError(f"State {task.state_name} not defined in workflow {self.name}")
+    async def process_step(self, step: PendingTaskStep) -> Action:
+        if step.workflow_name != self.name:
+            raise ValueError(f"Mismatched workflow names {step.workflow_name} != {self.name}")
+        if step.state_name not in self.states:
+            raise ValueError(f"State {step.state_name} not defined in workflow {self.name}")
 
-        state = self.states[task.state_name]
-        next_step = await state.execute(task)
+        state = self.states[step.state_name]
+        next_step = await state.execute(step)
         next_state = self.states[next_step.state_name]
 
         if isinstance(next_step, FinalizedTaskStep):
             return StopAction(task=next_step)
         elif isinstance(next_state, UserState):
-            return PendingAction(task=next_step, transitions=next_state.transitions)
+            return PendingAction(
+                task=next_step, prompt=next_state.prompt, transitions=next_state.transitions
+            )
         else:
             # TODO: Populate and do something with spawns
             return NextAction(task=next_step)

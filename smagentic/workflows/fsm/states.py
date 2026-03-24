@@ -5,8 +5,8 @@ from pydantic import PlainSerializer
 
 from smagentic.context import FileAccess
 from smagentic.magic import MagicModel
-from smagentic.task import FinalizedTaskStep, TaskStep
-from smagentic.util import get_callable_fqn, import_from_module
+from smagentic.task import FinalizedTaskStep, PendingTaskStep
+from smagentic.util import get_fqn, import_from_module
 
 
 class State(MagicModel):
@@ -16,7 +16,7 @@ class State(MagicModel):
     def get_transitions(self) -> list[str]:
         return []
 
-    async def execute(self, task: TaskStep) -> TaskStep | FinalizedTaskStep:
+    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep:
         raise NotImplementedError
 
 
@@ -24,7 +24,7 @@ class TerminalState(State):
     """Reaching this state ends the current workflow. The configured prompt is used as the
     final message for optionally providing more information about this terminal state."""
 
-    async def execute(self, task: TaskStep) -> TaskStep | FinalizedTaskStep:
+    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep:
         # NB: Returning a finalized step triggers the end of the workflow
         return task.finalize(message=self.prompt)
 
@@ -39,10 +39,12 @@ class UserState(State):
     def get_transitions(self) -> list[str]:
         return self.transitions
 
-    async def execute(self, task: TaskStep) -> TaskStep | FinalizedTaskStep:
+    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep:
         raise NotImplementedError(f"Cannot execute UserState {task.state_name}")
 
-    def apply_user_input(self, task: TaskStep, next_state: str, message: str) -> TaskStep:
+    def apply_user_input(
+        self, task: PendingTaskStep, next_state: str, message: str
+    ) -> PendingTaskStep:
         return task.finalize(message=message).next_task(next_state)
 
 
@@ -50,7 +52,7 @@ class MethodState(State):
     """State which invokes a callable and passes along its results. The configured callable
     should accept no arguments and return a string."""
 
-    fn: Annotated[str | Callable[[], str], PlainSerializer(get_callable_fqn)]
+    fn: Annotated[str | Callable[[], str], PlainSerializer(get_fqn)]
     to_state: str
     error_state: str = ""
 
@@ -64,9 +66,9 @@ class MethodState(State):
             return cast(Callable[[], str], import_from_module(self.fn))
         return self.fn
 
-    async def execute(self, task: TaskStep) -> TaskStep | FinalizedTaskStep:
+    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep:
         try:
             return task.finalize(self.get_fn()()).next_task(self.to_state)
-        except Exception as exc:
+        except BaseException as exc:
             finalized = task.finalize("", exception=exc)
             return finalized.next_task(self.error_state) if self.error_state else finalized

@@ -12,12 +12,8 @@ dependencies = [
     "ollama>=0.4.0",
     "pydantic>=2.0.0",
     "pyyaml>=6.0",
-    "typer>=0.12.0",
     "rich>=13.0.0",
 ]
-
-[project.scripts]
-smagentic = "smagentic.cli.main:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["smagentic"]
@@ -38,6 +34,7 @@ python-version = "3.14"
 
 [dependency-groups]
 dev = [
+    "ipython>=9.11.0",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "ruff>=0.15.5",

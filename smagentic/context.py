@@ -18,29 +18,23 @@ class TaskContext:
     scratch_dir: Path
     file_access: FileAccess
 
+    def can_read(self) -> bool:
+        return self.file_access != FileAccess.NONE
 
-_current: ContextVar[TaskContext | None] = ContextVar("_smagentic_task_context", default=None)
+    def can_write(self) -> bool:
+        return self.file_access == FileAccess.READ_WRITE
+
+
+_task_context: ContextVar[TaskContext | None] = ContextVar("_smagentic_task_context", default=None)
 
 
 def get_task_context() -> TaskContext:
-    ctx = _current.get()
+    ctx = _task_context.get()
     if ctx is None:
         raise RuntimeError("No active smagentic task context")
     return ctx
 
 
-def get_scratch_dir() -> Path:
-    return get_task_context().scratch_dir
-
-
-def check_read() -> bool:
-    return get_task_context().file_access != FileAccess.NONE
-
-
-def check_write() -> bool:
-    return get_task_context().file_access == FileAccess.READ_WRITE
-
-
-def _set_context(ctx: TaskContext) -> Token:
+def use_task_context(ctx: TaskContext | None) -> Token[TaskContext | None]:
     """Set the task context. Returns a token for token-based reset. Internal use only."""
-    return _current.set(ctx)
+    return _task_context.set(ctx)

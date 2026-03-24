@@ -1,7 +1,3 @@
-"""Anthropic provider (Claude models)."""
-
-from __future__ import annotations
-
 import os
 from typing import Any
 
@@ -9,57 +5,52 @@ import anthropic
 from pydantic import PrivateAttr
 
 from smagentic.messages import (
+    AssistantMessage,
+    Content,
     Message,
-    ModelResponse,
-    TextBlock,
-    ToolBlock,
+    TextContent,
     ToolCall,
+    ToolMessage,
     ToolResult,
+    UserMessage,
 )
 from smagentic.providers.provider import Provider
 from smagentic.tool import Tool
 
 
-class AnthropicProvider(Provider, key="anthropic"):
-    api_key: str | None = None
-
+class AnthropicProvider(Provider):
     _client: anthropic.AsyncAnthropic = PrivateAttr()
 
     def model_post_init(self, __context: Any) -> None:
-        self._client = anthropic.AsyncAnthropic(
-            api_key=self.api_key or os.environ.get("ANTHROPIC_API_KEY")
-        )
+        self._client = anthropic.AsyncAnthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
 
-    async def complete(
+    async def get_message(
         self,
         *,
         system: str,
         messages: list[Message],
         tools: list[Tool],
-    ) -> ModelResponse:
-        sdk_messages = [_to_sdk_message(m) for m in messages]
-        sdk_tools = [_to_sdk_tool(t) for t in tools]
-
+    ) -> AssistantMessage:
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": 8192,
             "system": system,
-            "messages": sdk_messages,
+            "messages": [_to_anthropic_message(m) for m in messages],
         }
-        if sdk_tools:
-            kwargs["tools"] = sdk_tools
+        if tools:
+            kwargs["tools"] = [_to_anthropic_tool(t) for t in tools]
 
-        response = await self._client.messages.create(**kwargs)
+        response: anthropic.types.Message = await self._client.messages.create(**kwargs)
 
-        content: list[ToolBlock] = []
+        content: list[Content] = []
         for block in response.content:
             if block.type == "text":
-                content.append(TextBlock(text=block.text))
+                content.append(TextContent(text=block.text))
             elif block.type == "tool_use":
-                content.append(ToolCall(id=block.id, name=block.name, input=dict(block.input)))
+                content.append(ToolCall(id=block.id, name=block.name, kwargs=dict(block.input)))
 
-        return ModelResponse(
-            message=Message(role="assistant", content=content),
+        return AssistantMessage(
+            content=content,
             meta={
                 "input_tokens": response.usage.input_tokens,
                 "output_tokens": response.usage.output_tokens,
@@ -68,36 +59,48 @@ class AnthropicProvider(Provider, key="anthropic"):
         )
 
 
-def _to_sdk_message(msg: Message) -> dict[str, Any]:
-    if isinstance(msg.tool_blocks, str):
-        return {"role": msg.role, "content": msg.tool_blocks}
-
-    sdk_content: list[dict[str, Any]] = []
-    for block in msg.tool_blocks:
-        if isinstance(block, TextBlock):
-            sdk_content.append({"type": "text", "text": block.text})
-        elif isinstance(block, ToolCall):
-            sdk_content.append(
-                {
-                    "type": "tool_use",
-                    "id": block.id,
-                    "name": block.name,
-                    "input": block.kwargs,
-                }
-            )
-        elif isinstance(block, ToolResult):
-            sdk_content.append(
-                {
-                    "type": "tool_result",
-                    "tool_use_id": block.tool_use_id,
-                    "content": block.result,
-                    "is_error": block.is_error,
-                }
-            )
-    return {"role": msg.role, "content": sdk_content}
+def _to_anthropic_message(msg: Message) -> dict[str, Any]:
+    role = msg.get_type_key()
+    if isinstance(msg, ToolMessage):
+        role = "user"
+        content = list(map(_to_anthropic_tool_result, msg.tool_results))
+    elif isinstance(msg, AssistantMessage):
+        content = list(map(_to_anthropic_content, msg.content))
+    elif isinstance(msg, UserMessage):
+        content = [_to_anthropic_content(TextContent(text=msg.message))]
+    return {"role": role, "content": content}
 
 
-def _to_sdk_tool(tool: Tool) -> dict[str, Any]:
+def _to_anthropic_tool_result(result: ToolResult) -> dict[str, Any]:
+    return {
+        "type": "tool_result",
+        "tool_use_id": result.tool_call.id,
+        "content": result.get_str_result(),
+        "is_error": result.is_error,
+    }
+
+
+def _to_anthropic_content(content: Content) -> dict[str, Any]:
+    if isinstance(content, TextContent):
+        return {"type": "text", "text": content.text}
+    if isinstance(content, ToolCall):
+        return {
+            "type": "tool_use",
+            "id": content.id,
+            "name": content.name,
+            "input": content.kwargs,
+        }
+    if isinstance(content, ToolCall):
+        return {
+            "type": "tool_use",
+            "id": content.id,
+            "name": content.name,
+            "input": content.kwargs,
+        }
+    raise ValueError(f"Unhandled content type {type(content)}")
+
+
+def _to_anthropic_tool(tool: Tool) -> dict[str, Any]:
     return {
         "name": tool.name,
         "description": tool.description,

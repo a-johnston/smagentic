@@ -1,142 +1,87 @@
-"""Integration-style tests using a mock provider."""
-
-from __future__ import annotations
-
 import pytest
-from pydantic import PrivateAttr
-from smagentic.fsm import AgentConfig, AgentState, StateMachineWorkflow, TerminalState
-from smagentic.providers.base import Provider
 
-from smagentic.runner import Runner
-from smagentic.types import CompletionResponse, Message, TextBlock, ToolUseBlock
+from smagentic.agent import Agent
+from smagentic.messages import AssistantMessage, TextContent, ToolCall
+from smagentic.task import TaskStatus
+from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
 
-
-class MockProvider(Provider, key="mock_runner"):
-    model: str = "mock"
-    _responses: list[CompletionResponse] = PrivateAttr(default_factory=list)
-    _index: int = PrivateAttr(default=0)
-
-    async def complete(self, *, system, messages, tools) -> CompletionResponse:
-        r = self._responses[self._index]
-        self._index += 1
-        return r
+from .helpers import MockProvider, get_test_config
 
 
-def make_provider(responses):
-    p = MockProvider()
-    p._responses = responses
-    return p
-
-
-def make_transition_response(
-    to_state: str, message: str, tool_id: str = "t1"
-) -> CompletionResponse:
-    return CompletionResponse(
-        message=Message(
-            role="assistant",
-            content=[
-                TextBlock(text="Done."),
-                ToolUseBlock(
-                    id=tool_id,
-                    name="transition",
-                    input={
-                        "to_state": to_state,
-                        "message": message,
-                    },
-                ),
-            ],
-        ),
+def make_transition_response(to_state: str, message: str, tool_id: str = "t1") -> AssistantMessage:
+    return AssistantMessage(
+        content=[
+            TextContent(text="Done."),
+            ToolCall(
+                id=tool_id,
+                name="transition",
+                kwargs={
+                    "to_state": to_state,
+                    "message": message,
+                },
+            ),
+        ],
     )
 
 
 @pytest.mark.asyncio
 async def test_single_state_to_terminal():
-    provider = make_provider([make_transition_response("done", "Here is the output")])
-    wf = StateMachineWorkflow(
+    provider = MockProvider(responses=[make_transition_response("done", "Here is the output")])
+    agent = Agent(provider=provider, system_prompt="be good")
+    workflow = StateMachineWorkflow(
         name="test",
         initial_state="work",
         states={
-            "work": AgentState(
-                agent_config=AgentConfig(provider=provider, system_prompt="Do work"),
-                transitions=["done"],
-            ),
-            "done": TerminalState(),
+            "work": AgentState(agent=agent, transitions=["done"], state_prompt="do work"),
+            "done": TerminalState(prompt="done"),
         },
     )
-    async with Runner([wf]) as runner:
-        result = await runner.run(wf, "Do something")
+    config = get_test_config(workflows=[workflow], agents=[agent])
+    async with config.start_runner() as runner:
+        result = await runner.submit_and_wait(workflow.get_initial_step("Do something"))
 
-    assert result.success
-    assert result.output == "Here is the output"
-    assert result.steps == 1
-
-
-@pytest.mark.asyncio
-async def test_two_agent_handoff():
-    impl_provider = make_provider(
-        [make_transition_response("review", "def foo(): return 42", tool_id="t1")]
-    )
-    review_provider = make_provider(
-        [make_transition_response("done", "Approved: def foo(): return 42", tool_id="t2")]
-    )
-
-    wf = StateMachineWorkflow(
-        name="review",
-        initial_state="implement",
-        states={
-            "implement": AgentState(
-                agent_config=AgentConfig(provider=impl_provider, system_prompt="Implement"),
-                transitions=["review", "done"],
-            ),
-            "review": AgentState(
-                agent_config=AgentConfig(provider=review_provider, system_prompt="Review"),
-                transitions=["implement", "done"],
-            ),
-            "done": TerminalState(),
-        },
-    )
-
-    async with Runner([wf]) as runner:
-        result = await runner.run(wf, "Write a function")
-
-    assert result.success
-    assert "Approved" in result.output
-    assert result.steps == 2
+    assert result.status == TaskStatus.SUCCESS
+    assert result.final_step.message == "done"
+    assert result.final_step.step == 2
+    assert result.final_step.previous.message == "Here is the output"
+    assert result.final_step.previous.step == 1
 
 
 @pytest.mark.asyncio
 async def test_revision_cycle():
-    impl_provider = make_provider(
-        [
+    impl_provider = MockProvider(
+        responses=[
             make_transition_response("review", "initial code", tool_id="t1"),
             make_transition_response("review", "revised code", tool_id="t3"),
         ]
     )
-    review_provider = make_provider(
-        [
+    review_provider = MockProvider(
+        responses=[
             make_transition_response("implement", "Please improve error handling", tool_id="t2"),
             make_transition_response("done", "Approved: revised code", tool_id="t4"),
         ]
     )
-
-    wf = StateMachineWorkflow(
+    impl_agent = Agent(provider=impl_provider, system_prompt="be good")
+    review_agent = Agent(provider=review_provider, system_prompt="be bad")
+    workflow = StateMachineWorkflow(
         name="review_cycle",
         initial_state="implement",
         states={
             "implement": AgentState(
-                agent_config=AgentConfig(provider=impl_provider, system_prompt="Implement"),
-                transitions=["review", "done"],
+                agent=impl_agent, state_prompt="implement", transitions=["review", "done"]
             ),
             "review": AgentState(
-                agent_config=AgentConfig(provider=review_provider, system_prompt="Review"),
-                transitions=["implement", "done"],
+                agent=review_agent, state_prompt="review", transitions=["implement", "done"]
             ),
             "done": TerminalState(),
         },
     )
 
-    async with Runner([wf]) as runner:
-        result = await runner.run(wf, "Write a function")
+    config = get_test_config(workflows=[workflow], agents=[impl_agent, review_agent])
+    async with config.start_runner() as runner:
+        task = await runner.submit(workflow.get_initial_step("Do something"))
+        result = await task
 
-    assert result.success
-    assert result.steps == 4
+    assert result.status == TaskStatus.SUCCESS
+    assert result.final_step.step == 5
+    assert result.final_step.previous.message == "Approved: revised code"

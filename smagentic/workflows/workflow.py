@@ -3,12 +3,11 @@ from pathlib import Path
 from typing import Any
 
 from smagentic.actions import Action
-from smagentic.magic import MagicModel
-from smagentic.queue import TaskStep
+from smagentic.magic import NamedMagicModel
+from smagentic.queue import PendingTaskStep
 
 
-class Workflow(MagicModel):
-    name: str
+class Workflow(NamedMagicModel):
     description: str = ""
 
     def setup(self, task_id: str, scratch_base: Path) -> Path:
@@ -17,11 +16,11 @@ class Workflow(MagicModel):
         return scratch_dir
 
     @abstractmethod
-    def initial_task(self, message: str, context: dict[str, Any] | None = None) -> TaskStep:
+    def get_initial_step(self, message: str, context: dict[str, Any] | None = None) -> PendingTaskStep:
         """Return the step for the first state."""
         raise NotImplementedError
 
     @abstractmethod
-    async def process_step(self, step: TaskStep) -> Action:
+    async def process_step(self, step: PendingTaskStep) -> Action:
         """Process the given step and return the resulting action."""
         raise NotImplementedError

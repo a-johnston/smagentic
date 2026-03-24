@@ -1,11 +1,20 @@
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import Field
+from pydantic import Field, PlainSerializer
 
 from smagentic.magic import MagicModel
+from smagentic.util import to_json_str
 
 
-class ToolCall(MagicModel):
+class Content(MagicModel):
+    pass
+
+
+class TextContent(Content):
+    text: str
+
+
+class ToolCall(Content):
     id: str
     name: str
     kwargs: dict[str, Any]
@@ -13,9 +22,12 @@ class ToolCall(MagicModel):
 
 class ToolResult(MagicModel):
     tool_call: ToolCall
-    result: Any
+    result: Annotated[Any, PlainSerializer(to_json_str)]
     is_error: bool = False
     return_to_workflow: bool = False
+
+    def get_str_result(self) -> str:
+        return to_json_str(self.result)
 
     def returns_to_worfklow(self) -> bool:
         return self.return_to_workflow
@@ -30,9 +42,11 @@ class UserMessage(Message):
 
 
 class AssistantMessage(Message):
-    message: str
-    tool_calls: list[ToolCall]
+    content: list[Content] = Field(default_factory=list)
     meta: dict[str, Any] = Field(default_factory=dict)
+
+    def get_content[T: Content](self, kind: type[T]) -> list[T]:
+        return [c for c in self.content if isinstance(c, kind)]
 
 
 class ToolMessage(Message):

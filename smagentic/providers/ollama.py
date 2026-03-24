@@ -1,19 +1,21 @@
-import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import ollama
 from pydantic import PrivateAttr
 
 from smagentic.messages import (
+    AssistantMessage,
+    Content,
     Message,
-    ModelResponse,
-    TextBlock,
-    ToolBlock,
+    TextContent,
     ToolCall,
-    ToolResult,
+    ToolMessage,
+    UserMessage,
 )
 from smagentic.providers.provider import Provider
 from smagentic.tool import Tool
+from smagentic.util import uuid_str
 
 
 class OllamaProvider(Provider, key="ollama"):
@@ -27,74 +29,52 @@ class OllamaProvider(Provider, key="ollama"):
     async def complete(
         self,
         *,
-        system: str,
         messages: list[Message],
         tools: list[Tool],
-    ) -> ModelResponse:
-        ollama_messages = [{"role": "system", "content": system}]
-        for msg in messages:
-            ollama_messages.extend(_to_ollama_messages(msg))
+    ) -> AssistantMessage:
+        # TODO: Cache converted messages and only process new messages either way
+        ollama_messages = []
+        for message in messages:
+            ollama_messages.extend(_to_ollama_message(message))
 
         response = await self._client.chat(
             model=self.model,
             messages=ollama_messages,
             tools=[_to_ollama_tool(t) for t in tools] if tools else None,
         )
-        msg = response.message
+        message = response.message
+        content: list[Content] = []
+        if response.message.content:
+            content.append(TextContent(text=response.message.content))
+        content.extend(map(_from_ollama_tool_call, response.message.tool_calls or []))
+        return AssistantMessage(content=content)
 
-        content: list[ToolBlock] = []
 
-        if msg.tool_calls:
-            for tc in msg.tool_calls:
-                fn = tc.function
-                args = dict(fn.arguments) if fn.arguments else {}
-                content.append(ToolCall(id=str(uuid.uuid4()), name=fn.name, input=args))
-
-        if msg.content:
-            content.append(TextBlock(text=msg.content))
-
-        return ModelResponse(
-            message=Message(role="assistant", content=content),
+def _to_ollama_message(msg: Message) -> Iterator[dict[str, Any]]:
+    if isinstance(msg, ToolMessage):
+        for result in msg.tool_results:
+            yield ollama.Message(
+                role="tool",
+                tool_name=result.tool_call.name,
+                content=result.get_str_result(),
+            )
+    elif isinstance(msg, AssistantMessage):
+        yield ollama.Message(
+            role="assistant",
+            content="\n".join(c.text for c in msg.get_content(TextContent)),
+            tool_calls=list(map(_to_ollama_tool_call, msg.get_content(ToolCall))),
         )
-
-
-def _to_ollama_messages(msg: Message) -> list[dict[str, Any]]:
-    if isinstance(msg.tool_blocks, str):
-        return [{"role": msg.role, "content": msg.tool_blocks}]
-
-    text_parts: list[str] = []
-    tool_calls: list[dict[str, Any]] = []
-    tool_results: list[dict[str, Any]] = []
-
-    for block in msg.tool_blocks:
-        if isinstance(block, TextBlock):
-            text_parts.append(block.text)
-        elif isinstance(block, ToolCall):
-            tool_calls.append(
-                {
-                    "id": block.id,
-                    "type": "function",
-                    "function": {"name": block.name, "arguments": block.kwargs},
-                }
-            )
-        elif isinstance(block, ToolResult):
-            tool_results.append(
-                {
-                    "role": "tool",
-                    "content": block.result,
-                }
-            )
-
-    if tool_results:
-        return tool_results
-
-    result: dict[str, Any] = {"role": msg.role, "content": "\n".join(text_parts)}
-    if tool_calls:
-        result["tool_calls"] = tool_calls
-    return [result]
+    elif isinstance(msg, UserMessage):
+        yield ollama.Message(
+            role="user",
+            content=msg.message,
+        )
+    else:
+        raise ValueError(f"Unkown message type {type(msg)}")
 
 
 def _to_ollama_tool(tool: Tool) -> dict[str, Any]:
+    # TODO: Construct this with ollama types instead
     return {
         "type": "function",
         "function": {
@@ -103,3 +83,19 @@ def _to_ollama_tool(tool: Tool) -> dict[str, Any]:
             "parameters": tool.parameters,
         },
     }
+
+
+def _to_ollama_tool_call(call: ToolCall) -> ollama.Message.ToolCall:
+    function = ollama.Message.ToolCall.Function(
+        name=call.name,
+        arguments=call.kwargs,
+    )
+    return ollama.Message.ToolCall(function=function)
+
+
+def _from_ollama_tool_call(call: ollama.Message.ToolCall) -> ToolCall:
+    return ToolCall(
+        id=uuid_str(),
+        name=call.function.name,
+        kwargs=dict(call.function.arguments),
+    )

@@ -5,13 +5,14 @@ from dataclasses import asdict
 from pathlib import Path
 
 from smagentic.actions import PendingAction
+from smagentic.magic import MagicModel
 
 DEFAULT_STORE_DIR = Path(
     os.environ.get("SMAGENTIC_STORE_DIR", Path.home() / ".smagentic" / "tasks")
 )
 
 
-class TaskStore:
+class TaskStore(MagicModel):
     """File-backed store for pending tasks waiting for user input.
 
     Each pending task is a JSON file named <task_id>.json under the store

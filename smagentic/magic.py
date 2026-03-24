@@ -1,4 +1,3 @@
-import re
 from collections.abc import Callable
 from typing import Any, Self
 
@@ -9,20 +8,17 @@ from pydantic import (
     ValidatorFunctionWrapHandler,
     model_validator,
 )
-from pydantic_core import PydanticUndefinedType
 
-__all__ = ["MagicModel"]
+from smagentic.util import to_snake
 
+__all__ = ["MagicModel", "NamedMagicModel"]
+
+META_ATTR = "_meta_model_"
 SUBCLS_ATTR = "_subclass_map_"
 DEFAULT_ATTR = "_default_"
 ABSTRACT_ATTR = "_abstract_"
 CLASS_DISCRIMINATOR_ATTR = "_key_"
 DEFAULT_CLASS_DISCRIMINATOR = "type"
-
-
-def to_snake(s: str) -> str:
-    """Converts a pascal or camel case string into snake case."""
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", s).lower()
 
 
 class MagicModel(BaseModel):
@@ -46,9 +42,11 @@ class MagicModel(BaseModel):
     round tripping. It is an error to explicitly construct a subclass with the wrong identifier. Any logic relying
     on subclass discrimination should construct instances with `model_validate`.
 
-    Extensions to MagicModel, such as RegisteredMagicModel, should override get_meta_model so immediate subclasses
-    to that extension will be treated as base models.
+    Extensions to MagicModel, such as NamedMagicModel, should provide meta=True without any other options.
     """
+
+    def get_type_key(self) -> str:
+        return getattr(self, self.get_class_discriminator())
 
     @classmethod
     def get_class_discriminator(cls) -> str:
@@ -56,7 +54,7 @@ class MagicModel(BaseModel):
 
     @classmethod
     def get_meta_model(cls) -> type[MagicModel]:
-        return MagicModel
+        return getattr(cls, META_ATTR, MagicModel)
 
     @classmethod
     def get_base_model(cls: type[MagicModel]) -> type[MagicModel]:
@@ -69,6 +67,7 @@ class MagicModel(BaseModel):
 
     @classmethod
     def is_abstract(cls) -> bool:
+        # NB: Only check cls and not its parents
         return getattr(cls, ABSTRACT_ATTR) if ABSTRACT_ATTR in dir(cls) else False
 
     @classmethod
@@ -87,23 +86,20 @@ class MagicModel(BaseModel):
         subclasses[key] = cls
         return key
 
-    @classmethod
-    def _inject_field[T](
-        cls,
-        name: str,
-        kind: type[T],
-        default: T | type[PydanticUndefinedType] = PydanticUndefinedType,
-    ) -> None:
-        if hasattr(cls, name):
-            raise ValueError(f"{cls} already has attribute {name}")
-        cls.__annotations__[name] = kind
-        setattr(cls, name, Field(default=default))
-
     def __init_subclass__(
-        cls, /, key: str = "", abstract: bool = False, default: str = "", **kwargs
+        cls,
+        /,
+        key: str = "",
+        abstract: bool = False,
+        default: str = "",
+        meta: bool = False,
+        **kwargs,
     ) -> None:
         super().__init_subclass__(**kwargs)
-        if cls == cls.get_meta_model():
+        if meta:
+            if any((key, abstract, default)):
+                raise ValueError(f"{cls}: 'meta' incompatible with key/abstract/default")
+            setattr(cls, META_ATTR, cls)
             return
         if cls == cls.get_base_model():
             setattr(cls, SUBCLS_ATTR, {})
@@ -111,13 +107,13 @@ class MagicModel(BaseModel):
             setattr(cls, ABSTRACT_ATTR, abstract)
             setattr(cls, DEFAULT_ATTR, default)
         else:
-            if abstract or default:
+            if any((abstract, default)):
                 raise ValueError(f"{cls}: Only base model classes can provide abstract/default")
             key = cls._register_subclass(key)
             discriminator = cls.get_class_discriminator()
             if not hasattr(cls, discriminator):
                 cls.__annotations__[discriminator] = str
-                cls._inject_field(discriminator, str, key)
+                setattr(cls, discriminator, Field(default=key))
 
     @model_validator(mode="wrap")
     @classmethod
@@ -149,7 +145,6 @@ class MagicModel(BaseModel):
                 raise ValueError(f"Tried to instantiate {cls.__name__} with {discriminator}={key}")
         return handler(data)
 
-    @classmethod
     def model_dump(self, **kwargs) -> dict[str, Any]:
         return super().model_dump(serialize_as_any=True, **kwargs)
 
@@ -176,3 +171,7 @@ def get_named_submodel_resolver(context_key: str) -> Callable:
         return v
 
     return _resolver
+
+
+class NamedMagicModel(MagicModel, meta=True):
+    name: str

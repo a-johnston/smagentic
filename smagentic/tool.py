@@ -1,7 +1,7 @@
 import inspect
 import re
 from collections.abc import Callable
-from typing import Annotated, Any, ClassVar
+from typing import Annotated, Any, ClassVar, overload
 
 from pydantic import (
     BaseModel,
@@ -9,8 +9,8 @@ from pydantic import (
     PlainSerializer,
 )
 
-from smagentic.magic import get_named_submodel_resolver
-from smagentic.util import get_callable_fqn, import_from_module
+from smagentic.magic import NamedMagicModel, get_named_submodel_resolver
+from smagentic.util import get_fqn, import_from_module
 
 
 def _parse_docstring(doc: str | None) -> tuple[str, dict[str, str]]:
@@ -50,26 +50,38 @@ def _parse_docstring(doc: str | None) -> tuple[str, dict[str, str]]:
     return "\n".join(description_lines).strip(), arg_descriptions
 
 
-class Tool(BaseModel):
+ToolFn = Callable[..., Any]
+
+
+class Tool(NamedMagicModel):
     Resolver: ClassVar[Callable] = get_named_submodel_resolver("tools")
 
-    name: str
     description: str
     parameters: dict[str, Any]  # JSON Schema object
-    handler: Annotated[str | Callable[..., Any], PlainSerializer(get_callable_fqn)]
+    handler: Annotated[str | ToolFn, PlainSerializer(get_fqn)]
     return_to_workflow: bool = Field(default=False)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.get_callable()(*args, **kwargs)
 
-    def get_callable(self) -> Callable[..., Any]:
+    def get_callable(self) -> ToolFn:
         if isinstance(self.handler, str):
             return import_from_module(self.handler)
         return self.handler
 
     @classmethod
-    def from_function(cls, func: Callable[..., Any], name: str = "") -> Tool:
-        """Build a Tool from a Python function using its signature and docstring. Supports Google-style docstrings."""
+    def from_function(
+        cls,
+        func: ToolFn,
+        name: str = "",
+        return_to_workflow: bool = False,
+    ) -> Tool:
+        """Build a Tool from a Python function using its signature and docstring. Supports Google-style docstrings.
+        Args:
+            func: Tool callable
+            name: Optional name to use instead of any name inferred from func
+            return_to_workflow: Flag to exit to the current workflow execution instead of continuing the agent loop
+        """
         description, arg_descriptions = _parse_docstring(inspect.getdoc(func))
 
         # Build a temporary Pydantic model to generate the JSON Schema for the parameters.
@@ -77,7 +89,7 @@ class Tool(BaseModel):
             name: (param.annotation if param.annotation is not inspect.Parameter.empty else str)
             for name, param in inspect.signature(func).parameters.items()
         }
-        func_name = getattr(func, "__name__", name)
+        func_name = name or getattr(func, "__name__", "")
         if not func_name:
             raise ValueError("Cannot infer tool name for callable")
         temp_model = type(func_name, (BaseModel,), {"__annotations__": annotations})
@@ -97,4 +109,32 @@ class Tool(BaseModel):
         if "required" in schema:
             schema["required"] = required
 
-        return cls(name=func_name, description=description, parameters=schema, handler=func)
+        return cls(
+            name=func_name,
+            description=description,
+            parameters=schema,
+            handler=func,
+            return_to_workflow=return_to_workflow,
+        )
+
+
+@overload
+def tool(f: ToolFn) -> Tool: ...
+
+
+@overload
+def tool(name: str = "", return_to_workflow: bool = False) -> Callable[[ToolFn], Tool]: ...
+
+
+def tool(
+    f: ToolFn | None = None, *, name: str = "", return_to_workflow: bool = False
+) -> Tool | Callable[[ToolFn], Tool]:
+    """Convenience wrapper for Tool.from_function which allows name and return_to_workflow to be
+    passed through the decorator."""
+    if f:
+        return Tool.from_function(f)
+
+    def wrapper(ff: ToolFn) -> Tool:
+        return Tool.from_function(ff, name=name, return_to_workflow=return_to_workflow)
+
+    return wrapper

@@ -1,12 +1,12 @@
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Annotated, Any
+from typing import Annotated, Any, ClassVar
 
 from pydantic import BeforeValidator
 
 from smagentic.agent import Agent
 from smagentic.messages import Message, UserMessage
-from smagentic.task import FinalizedTaskStep, TaskStep
+from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.tool import Tool
 from smagentic.workflows.fsm.states import State
 
@@ -53,7 +53,7 @@ def make_transition_tool(available_states: list[str]) -> Tool:
 class AgentState(State):
     """State that runs an agent loop until the transition tool is called."""
 
-    MAX_HINTS = 20
+    MAX_HINTS: ClassVar[int] = 20
 
     agent: Annotated[Agent, BeforeValidator(Agent.Resolver)]
     state_prompt: str
@@ -62,8 +62,7 @@ class AgentState(State):
     def get_transitions(self) -> list[str]:
         return self.transitions
 
-    async def execute(self, task: TaskStep) -> TaskStep | FinalizedTaskStep:
-        assert task.previous is not None
+    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep:
         transition_tool = make_transition_tool(self.transitions)
 
         # TODO: Optionally fetch message history for the entire workflow run, maybe using a new "agent role"

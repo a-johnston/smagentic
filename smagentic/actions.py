@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
-from smagentic.task import FinalizedTaskStep, TaskStep
+from smagentic.task import FinalizedTaskStep, PendingTaskStep
 
 
 @dataclass
@@ -19,13 +19,14 @@ class Action:
 
 @dataclass(kw_only=True)
 class NextAction(Action):
-    task: TaskStep
+    task: PendingTaskStep
     spawn: list[SubWorkflow] = field(default_factory=list)
 
 
 @dataclass(kw_only=True)
 class PendingAction(Action):
-    task: TaskStep
+    task: PendingTaskStep
+    prompt: str
     transitions: list[str]
 
 

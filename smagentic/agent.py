@@ -6,7 +6,7 @@ from typing import Annotated, ClassVar
 
 from pydantic import BeforeValidator, Field
 
-from smagentic.magic import MagicModel, get_named_submodel_resolver
+from smagentic.magic import NamedMagicModel, get_named_submodel_resolver
 from smagentic.messages import (
     AssistantMessage,
     Message,
@@ -20,14 +20,13 @@ from smagentic.util import partition
 
 log = logging.getLogger(__name__)
 
-_TRANSITION_TOOL_NAME = "transition"
 
-
-class Agent(MagicModel):
+class Agent(NamedMagicModel):
     Resolver: ClassVar[Callable] = get_named_submodel_resolver("agents")
 
+    name: str = Field(default="")
     provider: Annotated[Provider, BeforeValidator(Provider.Resolver)]
-    initial_prompt: str
+    system_prompt: str = Field(default="")
     role: str = Field(default="")
     tools: Annotated[list[Tool], BeforeValidator(Tool.Resolver)] = Field(default_factory=list)
 
@@ -36,21 +35,22 @@ class Agent(MagicModel):
     async def call(
         self, messages: list[Message], *extra_tools: Tool
     ) -> tuple[AssistantMessage, list[ToolResult]]:
-        """Run one pass, execute any tool calls, and return (response, updated_messages).
-
-        The returned messages list includes the assistant turn and tool results
-        appended to the input messages, ready for the next loop iteration.
-        """
+        """Run the agent and return its message along with any tool calls which returns to the executing workflow.
+        Normal tools are evaluated and the agent cycle runs until it either does not call tools or calls an exiting
+        tool."""
         while True:
+            all_tools = self.tools + list(extra_tools)
+            tool_map = {tool.name: tool for tool in all_tools}
             response = await self.provider.get_message(
-                system=self.initial_prompt,
+                system=self.system_prompt,
                 messages=messages,
-                tools=self.tools + list(extra_tools),
+                tools=all_tools,
             )
             messages.append(response)
+            tool_calls = response.get_content(ToolCall)
 
-            if response.tool_calls:
-                results = await self._execute_tools(response.tool_calls)
+            if tool_calls:
+                results = await self._execute_tools(tool_calls, tool_map)
                 exiting, normal = partition(results, ToolResult.returns_to_worfklow)
                 if results:
                     messages.append(ToolMessage(tool_results=normal))
@@ -59,20 +59,17 @@ class Agent(MagicModel):
             else:
                 return response, []
 
-    def _get_tool(self, name: str) -> Tool | None:
-        if not self._tool_map:
-            self._tool_map = {tool.name: tool for tool in self.tools}
-        return self._tool_map.get(name)
-
-    async def _execute_tools(self, calls: list[ToolCall]) -> list[ToolResult]:
+    async def _execute_tools(
+        self, calls: list[ToolCall], tool_map: dict[str, Tool]
+    ) -> list[ToolResult]:
         task_futures: list[asyncio.Future[ToolResult]] = []
         async with asyncio.TaskGroup() as group:
             for call in calls:
-                task_futures.append(group.create_task(self._execute_tool(call)))
+                task_futures.append(group.create_task(self._execute_tool(call, tool_map)))
         return [task.result() for task in task_futures]
 
-    async def _execute_tool(self, call: ToolCall) -> ToolResult:
-        tool = self._get_tool(call.name)
+    async def _execute_tool(self, call: ToolCall, tool_map: dict[str, Tool]) -> ToolResult:
+        tool = tool_map.get(call.name)
         if tool is None:
             return ToolResult(
                 tool_call=call,
