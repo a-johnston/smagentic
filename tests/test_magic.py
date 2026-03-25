@@ -1,8 +1,9 @@
+from typing import Annotated
 from unittest import TestCase
 
 from pydantic import ValidationError
 
-from smagentic.magic import MagicModel
+from smagentic.magic import MagicModel, NamedMagicModel
 
 
 def unpack_validation_error(exc: ValidationError) -> Exception:
@@ -69,3 +70,30 @@ class MagicModelTest(TestCase):
         self.assertEqual("Tried to instantiate B with type=d", str(exc))
 
 
+class FooBar(NamedMagicModel):
+    value: int
+
+
+class FizzFooBar(FooBar):
+    pass
+
+
+class BuzzFooBar(FooBar):
+    pass
+
+
+class FoobarContainer(MagicModel):
+    foobars: Annotated[dict[str, FooBar], FooBar.populate_meta_from_dict_key()]
+    favorite: FooBar
+
+
+class NamedMagicModelTest(TestCase):
+    def test_context_registration_and_string_resolution(self):
+        raw = {"foobars": {"fizz:a": {"value": 1}, "buzz:b": {"value": 2}}, "favorite": "b"}
+        container = FoobarContainer.model_validate(raw, context={})
+        assert set(container.foobars.keys()) == {"fizz:a", "buzz:b"}
+        a = container.foobars["fizz:a"]
+        b = container.foobars["buzz:b"]
+        assert a == FizzFooBar(name="a", value=1)
+        assert b == BuzzFooBar(name="b", value=2)
+        assert container.favorite == b

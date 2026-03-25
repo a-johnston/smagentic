@@ -1,13 +1,8 @@
 from pydantic import Field, PrivateAttr
 
-from smagentic.agent import Agent
-from smagentic.config import Config
-from smagentic.messages import AssistantMessage
+from smagentic.messages import AssistantMessage, TextContent, ToolCall
 from smagentic.providers import Provider
-from smagentic.runner import Runner
 from smagentic.store import TaskStore
-from smagentic.tool import Tool
-from smagentic.workflows import Workflow
 
 
 class MockTaskStore(TaskStore):
@@ -25,15 +20,17 @@ class MockProvider(Provider):
         return r
 
 
-def get_test_config(
-    agents: list[Agent],
-    workflows: list[Workflow],
-    tools: dict[str, Tool] | None = None,
-) -> Config:
-    return Config(
-        runner=Runner(),
-        store=MockTaskStore(),
-        agents={a.name: a for a in agents},
-        workflows={w.name: w for w in workflows},
-        tools=tools or {},
+def make_transition_response(to_state: str, msg: str, tool_id: str = "t1") -> AssistantMessage:
+    return AssistantMessage(
+        content=[
+            TextContent(text="done"),
+            ToolCall(
+                id=tool_id,
+                name="transition",
+                kwargs={
+                    "to_state": to_state,
+                    "message": msg,
+                },
+            ),
+        ],
     )

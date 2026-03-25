@@ -5,7 +5,6 @@ from smagentic.agent import Agent
 from smagentic.messages import (
     AssistantMessage,
     TextContent,
-    ToolCall,
 )
 from smagentic.queue import PendingTaskStep
 from smagentic.task import FinalizedTaskStep
@@ -17,7 +16,7 @@ from smagentic.workflows.fsm import (
     UserState,
 )
 
-from .helpers import MockProvider
+from .helpers import MockProvider, make_transition_response
 
 
 def _make_task() -> PendingTaskStep:
@@ -60,25 +59,9 @@ async def test_method_state_error_without_error_state_finishes(tmp_path):
     assert step.exception == "RuntimeError('fatal')"
 
 
-def _transition_response(to_state: str, msg: str, tool_id: str = "t1") -> AssistantMessage:
-    return AssistantMessage(
-        content=[
-            TextContent(text="done"),
-            ToolCall(
-                id=tool_id,
-                name="transition",
-                kwargs={
-                    "to_state": to_state,
-                    "message": msg,
-                },
-            ),
-        ],
-    )
-
-
 @pytest.mark.asyncio
 async def test_agent_state_returns_state_result_on_transition(tmp_path):
-    provider = MockProvider(responses=[_transition_response("done", "finished")])
+    provider = MockProvider(responses=[make_transition_response("done", "finished")])
     agent = Agent(provider=provider, system_prompt="be good")
     state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
     result = await state.execute(_make_task())
@@ -120,7 +103,7 @@ def test_smw_initial_action():
 
 @pytest.mark.asyncio
 async def test_smw_next_routes_agent_to_terminal():
-    transition = _transition_response("done", "finished")
+    transition = make_transition_response("done", "finished")
     workflow = _make_smw_simple(MockProvider(responses=[transition]))
     action = await workflow.process_step(workflow.get_initial_step("foo"))
     assert isinstance(action, NextAction)
@@ -130,7 +113,7 @@ async def test_smw_next_routes_agent_to_terminal():
 
 @pytest.mark.asyncio
 async def test_smw_next_routes_to_pending_action_on_user_state():
-    provider = MockProvider(responses=[_transition_response("clarify", "Need clarification")])
+    provider = MockProvider(responses=[make_transition_response("clarify", "Need clarification")])
     agent = Agent(provider=provider, system_prompt="be good")
     agent_state = AgentState(agent=agent, state_prompt="do work", transitions=["clarify", "done"])
     workflow = StateMachineWorkflow(

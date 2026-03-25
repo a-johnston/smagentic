@@ -1,27 +1,9 @@
 import pytest
 
-from smagentic.agent import Agent
-from smagentic.messages import AssistantMessage, TextContent, ToolCall
-from smagentic.task import TaskStatus
+from smagentic import Agent, Runner, TaskStatus
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
 
-from .helpers import MockProvider, get_test_config
-
-
-def make_transition_response(to_state: str, message: str, tool_id: str = "t1") -> AssistantMessage:
-    return AssistantMessage(
-        content=[
-            TextContent(text="Done."),
-            ToolCall(
-                id=tool_id,
-                name="transition",
-                kwargs={
-                    "to_state": to_state,
-                    "message": message,
-                },
-            ),
-        ],
-    )
+from .helpers import MockProvider, make_transition_response
 
 
 @pytest.mark.asyncio
@@ -36,9 +18,7 @@ async def test_single_state_to_terminal():
             "done": TerminalState(prompt="done"),
         },
     )
-    config = get_test_config(workflows=[workflow], agents=[agent])
-    async with config.start_runner() as runner:
-        result = await runner.submit_and_wait(workflow.get_initial_step("Do something"))
+    result = await Runner().run(workflow, "Do something")
 
     assert result.status == TaskStatus.SUCCESS
     assert result.final_step.message == "done"
@@ -76,11 +56,7 @@ async def test_revision_cycle():
             "done": TerminalState(),
         },
     )
-
-    config = get_test_config(workflows=[workflow], agents=[impl_agent, review_agent])
-    async with config.start_runner() as runner:
-        task = await runner.submit(workflow.get_initial_step("Do something"))
-        result = await task
+    result = await Runner().run(workflow, "Do something")
 
     assert result.status == TaskStatus.SUCCESS
     assert result.final_step.step == 5

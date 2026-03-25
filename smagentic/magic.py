@@ -1,9 +1,12 @@
+from collections import defaultdict
 from collections.abc import Callable
 from typing import Any, Self
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     Field,
+    ModelWrapValidatorHandler,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
     model_validator,
@@ -174,4 +177,61 @@ def get_named_submodel_resolver(context_key: str) -> Callable:
 
 
 class NamedMagicModel(MagicModel, meta=True):
+    """Specialized MagicModel which always has a string name field. Useful mainly when validating a
+    container model with an explicitly provided dict validation context. If a dict validation context
+    is provided, instances are registered by name into it and strings resolve to existing instances
+    if they match a registered name.
+    """
+
     name: str
+
+    @classmethod
+    def _get_context_instance_map(cls, info: ValidationInfo) -> dict[str, Self] | None:
+        # ["magic_instances"][base model class][name] -> instance
+        if not isinstance(info.context, dict):
+            return None
+        info.context.setdefault("magic_instances", defaultdict(dict))
+        return info.context["magic_instances"][cls.get_base_model()]
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _resolve_or_update_instance_map(
+        cls, value: Any, handler: ModelWrapValidatorHandler, info: ValidationInfo
+    ) -> Self:
+        instance_map = cls._get_context_instance_map(info)
+        if isinstance(value, str) and instance_map is not None:
+            if value not in instance_map:
+                known = sorted(instance_map.keys())
+                raise ValueError(f"Unknown instance key {value}; known {known}")
+            return instance_map[value]
+        instance = handler(value)
+        if instance_map is not None:
+            if instance.name in instance_map:
+                msg = f"Instance key {instance.name} already exists for {instance.get_base_model().__name__}"
+                raise ValueError(msg)
+            instance_map[instance.name] = instance
+        return instance
+
+    @classmethod
+    def populate_meta_from_dict_key(cls, kind_sep: str = ":") -> BeforeValidator:
+        """Validator for dict[str, NamedMagicModel] fields which uses the string key to determine a
+        name and optionally type to use when validating the NamedMagicModel instance. This only affects
+        values which are themselves also dictionaries, before model validation.
+        """
+
+        def validator(value: Any, info: ValidationInfo) -> Any:
+            if isinstance(value, dict):
+                for name, v in value.items():
+                    if isinstance(v, dict):
+                        kind = ""
+                        if isinstance(name, str) and kind_sep and kind_sep in name:
+                            kind, name = name.split(kind_sep, 1)
+                        if "name" not in v:
+                            v["name"] = name
+                        disc = cls.get_class_discriminator()
+                        if kind and disc not in v:
+                            v[disc] = kind
+
+            return value
+
+        return BeforeValidator(validator)

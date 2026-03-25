@@ -9,13 +9,12 @@ import asyncio
 import sys
 
 from smagentic import (
-    AgentConfig,
-    AgentState,
-    AnthropicProvider,
+    Agent,
     Runner,
-    StateMachineWorkflow,
-    TerminalState,
 )
+from smagentic.providers import AnthropicProvider
+from smagentic.task import TaskStatus
+from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
 
 IMPLEMENTER_PROMPT = """\
 You are an expert software engineer. Your job is to implement code based on the task description.
@@ -49,17 +48,13 @@ def build_workflow() -> StateMachineWorkflow:
         initial_state="implement",
         states={
             "implement": AgentState(
-                agent_config=AgentConfig(
-                    provider=implementer_provider,
-                    system_prompt=IMPLEMENTER_PROMPT,
-                ),
+                agent=Agent(provider=implementer_provider),
+                state_prompt=IMPLEMENTER_PROMPT,
                 transitions=["review", "done"],
             ),
             "review": AgentState(
-                agent_config=AgentConfig(
-                    provider=reviewer_provider,
-                    system_prompt=REVIEWER_PROMPT,
-                ),
+                agent=Agent(provider=reviewer_provider),
+                state_prompt=REVIEWER_PROMPT,
                 transitions=["implement", "done"],
             ),
             "done": TerminalState(),
@@ -67,23 +62,30 @@ def build_workflow() -> StateMachineWorkflow:
     )
 
 
-async def main(task: str) -> None:
+async def main(task_message: str) -> None:
     workflow = build_workflow()
-    print(f"Task: {task}\n")
+    print(f"Task: {task_message}\n")
 
-    async with Runner([workflow]) as runner:
-        result = await runner.run(workflow, task)
-
-    if result.success:
-        print("=" * 60)
-        print(f"Completed in {result.steps} steps")
-        print("=" * 60)
-        print(result.output)
-    else:
-        print(f"Failed: {result.error}", file=sys.stderr)
-        sys.exit(1)
+    result = await Runner().run(workflow, task_message)
+    step = result.final_step
+    match result.status:
+        case TaskStatus.SUCCESS:
+            print("=" * 60)
+            print(f"Completed in {step.step} steps")
+            print("=" * 60)
+            print(step.previous.message)
+        case TaskStatus.ERROR:
+            print(f"Failed: message={step.message!r} exception={step.exception!r}", file=sys.stderr)
+            sys.exit(1)
+        case _:
+            print(f"Unexpected result status: {result.status}", file=sys.stderr)
+            sys.exit(1)
 
 
 if __name__ == "__main__":
-    task = sys.argv[1] if len(sys.argv) > 1 else "Write a Python function that computes fibonacci numbers efficiently"
+    task = (
+        sys.argv[1]
+        if len(sys.argv) > 1
+        else "Write a Python function that computes fibonacci numbers efficiently"
+    )
     asyncio.run(main(task))

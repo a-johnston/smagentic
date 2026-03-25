@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import ModelWrapValidatorHandler, ValidationInfo, field_validator
 
@@ -13,12 +13,12 @@ from smagentic.workflows import Workflow
 class Config(MagicModel):
     runner: Runner
     store: TaskStore
-    agents: dict[str, Agent]
-    workflows: dict[str, Workflow]
-    tools: dict[str, Tool]
+    agents: Annotated[dict[str, Agent], Agent.populate_meta_from_dict_key()]
+    workflows: Annotated[dict[str, Workflow], Workflow.populate_meta_from_dict_key()]
+    tools: Annotated[dict[str, Tool], Tool.populate_meta_from_dict_key()]
 
     def start_runner(self) -> Runner:
-        return self.runner.start(self)
+        return self.runner.start(*self.workflows.values())
 
     @field_validator("workflows", mode="wrap")
     @classmethod

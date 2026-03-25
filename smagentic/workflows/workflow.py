@@ -4,7 +4,7 @@ from typing import Any
 
 from smagentic.actions import Action
 from smagentic.magic import NamedMagicModel
-from smagentic.queue import PendingTaskStep
+from smagentic.task import PendingTaskStep
 
 
 class Workflow(NamedMagicModel):
@@ -16,7 +16,9 @@ class Workflow(NamedMagicModel):
         return scratch_dir
 
     @abstractmethod
-    def get_initial_step(self, message: str, context: dict[str, Any] | None = None) -> PendingTaskStep:
+    def get_initial_step(
+        self, message: str, context: dict[str, Any] | None = None
+    ) -> PendingTaskStep:
         """Return the step for the first state."""
         raise NotImplementedError
 

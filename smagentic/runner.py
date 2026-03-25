@@ -8,16 +8,19 @@ from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.magic import MagicModel
 from smagentic.queue import MemoryStateQueue, PendingTaskStep, StateQueue
 from smagentic.task import TaskResult
+from smagentic.workflows import Workflow
 
 if TYPE_CHECKING:
-    from smagentic.config import Config
+    pass
 
 log = logging.getLogger(__name__)
 
 
 class Worker:
-    def __init__(self, config: Config, queue: StateQueue, results: asyncio.Queue[TaskResult]):
-        self.config = config
+    def __init__(
+        self, workflows: dict[str, Workflow], queue: StateQueue, results: asyncio.Queue[TaskResult]
+    ):
+        self.workflows = workflows
         self.queue = queue
         self.results = results
 
@@ -35,7 +38,7 @@ class Worker:
 
     async def _process(self, task: PendingTaskStep) -> None:
         try:
-            workflow = self.config.workflows[task.workflow_name]
+            workflow = self.workflows[task.workflow_name]
         except KeyError as exc:
             msg = f"[{task.short_id()}] Unknown workflow '{task.workflow_name}'%s"
             log.error(msg)
@@ -74,12 +77,13 @@ class Runner(MagicModel):
     def started(self) -> bool:
         return len(self._worker_tasks) > 0
 
-    def start(self, config: Config) -> Self:
+    def start(self, *workflows: Workflow) -> Self:
+        workflow_map = {workflow.name: workflow for workflow in workflows}
         if self.started:
             return self
         for _ in range(self.num_workers):
             worker = Worker(
-                config=config,
+                workflows=workflow_map,
                 queue=self.queue,
                 results=self._results,
             )
@@ -113,5 +117,10 @@ class Runner(MagicModel):
         await self.queue.put(task)
         return future
 
-    async def submit_and_wait(self, task: PendingTaskStep) -> TaskResult:
-        return await (await self.submit(task))
+    async def run(
+        self, workflow: Workflow, message: str, context: dict[str, Any] | None = None
+    ) -> TaskResult:
+        async with self.start(workflow):
+            task = workflow.get_initial_step(message=message, context=context)
+            future = await self.submit(task)
+            return await future
