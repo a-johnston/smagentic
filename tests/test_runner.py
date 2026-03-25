@@ -9,7 +9,7 @@ from .helpers import MockProvider, make_transition_response
 @pytest.mark.asyncio
 async def test_single_state_to_terminal():
     provider = MockProvider(responses=[make_transition_response("done", "Here is the output")])
-    agent = Agent(provider=provider, system_prompt="be good")
+    agent = Agent(name="agent", provider=provider, system_prompt="be good")
     workflow = StateMachineWorkflow(
         name="test",
         initial_state="work",
@@ -41,8 +41,8 @@ async def test_revision_cycle():
             make_transition_response("done", "Approved: revised code", tool_id="t4"),
         ]
     )
-    impl_agent = Agent(provider=impl_provider, system_prompt="be good")
-    review_agent = Agent(provider=review_provider, system_prompt="be bad")
+    impl_agent = Agent(name="impl", provider=impl_provider, system_prompt="be good")
+    review_agent = Agent(name="review", provider=review_provider, system_prompt="be bad")
     workflow = StateMachineWorkflow(
         name="review_cycle",
         initial_state="implement",

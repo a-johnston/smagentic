@@ -1,7 +1,6 @@
-from collections.abc import Callable
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
-from smagentic.magic import MagicModel, get_named_submodel_resolver
+from smagentic.magic import NamedMagicModel
 from smagentic.messages import AssistantMessage
 
 if TYPE_CHECKING:
@@ -9,9 +8,7 @@ if TYPE_CHECKING:
     from smagentic.tool import Tool
 
 
-class Provider(MagicModel, abstract=True):
-    Resolver: ClassVar[Callable] = get_named_submodel_resolver("providers")
-
+class Provider(NamedMagicModel, abstract=True):
     model: str
 
     async def get_message(

@@ -18,7 +18,7 @@ from .helpers import MockProvider
 async def test_agent_single_call_no_tools():
     response = AssistantMessage(content=[TextContent(text="Hello")])
     provider = MockProvider(responses=[response])
-    agent = Agent(provider=provider)
+    agent = Agent(name="agent", provider=provider)
     result, _ = await agent.call([UserMessage(message="Hi")])
     assert response == result
 
@@ -37,7 +37,7 @@ async def test_agent_executes_tool_calls():
         AssistantMessage(content=[TextContent(text="I sure called that tool")]),
     ]
     provider = MockProvider(responses=responses)
-    agent = Agent(provider=provider, tools=[echo])
+    agent = Agent(name="agent", provider=provider, tools=[echo])
     messages: list[Message] = [UserMessage(message="do the thing")]
 
     result, _ = await agent.call(messages)

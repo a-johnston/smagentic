@@ -1,8 +1,6 @@
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Annotated, Any, ClassVar
-
-from pydantic import BeforeValidator
+from typing import Any, ClassVar
 
 from smagentic.agent import Agent
 from smagentic.messages import Message, UserMessage
@@ -55,7 +53,7 @@ class AgentState(State):
 
     MAX_HINTS: ClassVar[int] = 20
 
-    agent: Annotated[Agent, BeforeValidator(Agent.Resolver)]
+    agent: Agent
     state_prompt: str
     transitions: list[str]
 

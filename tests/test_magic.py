@@ -3,7 +3,7 @@ from unittest import TestCase
 
 from pydantic import ValidationError
 
-from smagentic.magic import MagicModel, NamedMagicModel
+from smagentic.magic import DEFAULT_ATTR, MagicModel, NamedMagicModel
 
 
 def unpack_validation_error(exc: ValidationError) -> Exception:
@@ -57,6 +57,12 @@ class MagicModelTest(TestCase):
         exc = unpack_validation_error(exc_info.exception)
         self.assertEqual('Abstract A has no default impl and "type" key not provided', str(exc))
 
+    def test_init_default(self):
+        setattr(A, DEFAULT_ATTR, "b")
+        b = A.model_validate(dict(a=123, b=1.23))
+        self.assertIsInstance(b, B)
+        setattr(A, DEFAULT_ATTR, "")
+
     def test_unknown_key_error(self):
         with self.assertRaises(ValidationError) as exc_info:
             A.model_validate({"type": "d"})
@@ -70,7 +76,7 @@ class MagicModelTest(TestCase):
         self.assertEqual("Tried to instantiate B with type=d", str(exc))
 
 
-class FooBar(NamedMagicModel):
+class FooBar(NamedMagicModel, abstract=True):
     value: int
 
 
@@ -83,7 +89,7 @@ class BuzzFooBar(FooBar):
 
 
 class FoobarContainer(MagicModel):
-    foobars: Annotated[dict[str, FooBar], FooBar.populate_meta_from_dict_key()]
+    foobars: Annotated[dict[str, FooBar], FooBar.meta_from_key()]
     favorite: FooBar
 
 

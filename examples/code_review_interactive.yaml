@@ -1,42 +1,37 @@
-name: code_review_interactive
-description: "Like code_review but the implementer can ask the user for clarification."
-initial_state: implement
+include:
+  - common.yaml
+workflows:
+  state_machine:code_review_interactive:
+    description: "Like code_review but the implementer can ask the user for clarification."
+    initial_state: implement
 
-states:
-  implement:
-    transitions: [clarify, review, done]
-    agent:
-      provider: anthropic
-      model: claude-opus-4-6
-      system_prompt: |
-        You are a software engineer. Implement the requested feature.
+    states:
+      implement:
+        type: agent
+        agent: "implementer"
+        transitions: [clarify, review, done]
+        state_prompt: |
+          If the task description is unclear or underspecified, call
+          transition(to_state="clarify", message=<your specific question for the user>).
 
-        If the task description is unclear or underspecified, call
-        transition(to_state="clarify", message=<your specific question for the user>).
+          When you have a complete implementation, call
+          transition(to_state="review", message=<your full code and explanation>).
 
-        When you have a complete implementation, call
-        transition(to_state="review", message=<your full code and explanation>).
+          If the reviewer sends feedback, revise and call transition(to_state="review", ...) again.
 
-        If the reviewer sends feedback, revise and call transition(to_state="review", ...) again.
+      clarify:
+        type: user
+        transitions: [implement]
 
-  clarify:
-    user: true
-    transitions: [implement]
+      review:
+        type: agent
+        agent: "reviewer"
+        transitions: [implement, done]
+        state_prompt: |
+          Evaluate the code for for correctness, edge cases, clarity, and Python best practices.
 
-  review:
-    transitions: [implement, done]
-    agent:
-      provider: anthropic
-      model: claude-haiku-4-5-20251001
-      system_prompt: |
-        You are a code reviewer. Review the code for correctness, edge cases, and clarity.
+          If the code looks good, call transition(to_state="done", message=<approved code + brief summary>).
+          If it needs changes, call transition(to_state="implement", message=<specific feedback>).
 
-        If it passes, call transition(to_state="done", message=<approved code + summary>).
-        If it needs changes, call transition(to_state="implement", message=<specific feedback>).
-
-        After reviewing, if you realise the original task needs user clarification that would
-        significantly change the implementation, call
-        transition(to_state="implement", message=<feedback including what to ask the user>).
-
-  done:
-    terminal: true
+      done:
+        type: terminal

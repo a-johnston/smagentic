@@ -62,7 +62,7 @@ async def test_method_state_error_without_error_state_finishes(tmp_path):
 @pytest.mark.asyncio
 async def test_agent_state_returns_state_result_on_transition(tmp_path):
     provider = MockProvider(responses=[make_transition_response("done", "finished")])
-    agent = Agent(provider=provider, system_prompt="be good")
+    agent = Agent(name="agent", provider=provider, system_prompt="be good")
     state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
     result = await state.execute(_make_task())
 
@@ -76,14 +76,14 @@ async def test_agent_state_raises_on_hint_limit(tmp_path):
     # Provider always returns a text-only response (no tool calls, no transition)
     text_response = AssistantMessage(content=[TextContent(text="thinking...")])
     provider = MockProvider(responses=[text_response] * (AgentState.MAX_HINTS + 1))
-    agent = Agent(provider=provider, system_prompt="be good")
+    agent = Agent(name="agent", provider=provider, system_prompt="be good")
     state = AgentState(agent=agent, transitions=["done"], state_prompt="think")
     with pytest.raises(RuntimeError, match="AgentState did not exit correctly"):
         await state.execute(_make_task())
 
 
 def _make_smw_simple(provider) -> StateMachineWorkflow:
-    agent = Agent(provider=provider, system_prompt="be good")
+    agent = Agent(name="agent", provider=provider, system_prompt="be good")
     return StateMachineWorkflow(
         name="test",
         initial_state="work",
@@ -114,7 +114,7 @@ async def test_smw_next_routes_agent_to_terminal():
 @pytest.mark.asyncio
 async def test_smw_next_routes_to_pending_action_on_user_state():
     provider = MockProvider(responses=[make_transition_response("clarify", "Need clarification")])
-    agent = Agent(provider=provider, system_prompt="be good")
+    agent = Agent(name="agent", provider=provider, system_prompt="be good")
     agent_state = AgentState(agent=agent, state_prompt="do work", transitions=["clarify", "done"])
     workflow = StateMachineWorkflow(
         name="test",
@@ -183,7 +183,7 @@ def test_smw_validates_initial_state():
 
 
 def test_smw_validates_transition_targets():
-    agent = Agent(provider=MockProvider(), system_prompt="be good")
+    agent = Agent(name="agent", provider=MockProvider(), system_prompt="be good")
     with pytest.raises(ValueError, match="unknown state"):
         StateMachineWorkflow(
             name="test",

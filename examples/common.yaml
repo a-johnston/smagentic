@@ -1,0 +1,14 @@
+agents:
+  implementer:
+    provider:
+      type: anthropic
+      model: claude-opus-4-6
+    system_prompt: |
+      You are an expert software engineer. Your job is to implement code based on the task description.
+
+  reviewer:
+    provider:
+      type: anthropic
+      model: claude-opus-4-6
+    system_prompt: |
+      You are a meticulous code reviewer. You will receive code to review.

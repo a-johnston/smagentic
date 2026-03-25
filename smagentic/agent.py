@@ -1,12 +1,10 @@
 import asyncio
 import inspect
 import logging
-from collections.abc import Callable
-from typing import Annotated, ClassVar
 
-from pydantic import BeforeValidator, Field
+from pydantic import Field
 
-from smagentic.magic import NamedMagicModel, get_named_submodel_resolver
+from smagentic.magic import NamedMagicModel
 from smagentic.messages import (
     AssistantMessage,
     Message,
@@ -22,13 +20,10 @@ log = logging.getLogger(__name__)
 
 
 class Agent(NamedMagicModel):
-    Resolver: ClassVar[Callable] = get_named_submodel_resolver("agents")
-
-    name: str = Field(default="")
-    provider: Annotated[Provider, BeforeValidator(Provider.Resolver)]
+    provider: Provider
     system_prompt: str = Field(default="")
     role: str = Field(default="")
-    tools: Annotated[list[Tool], BeforeValidator(Tool.Resolver)] = Field(default_factory=list)
+    tools: list[Tool] = Field(default_factory=list)
 
     _tool_map: dict[str, Tool] | None = None
 

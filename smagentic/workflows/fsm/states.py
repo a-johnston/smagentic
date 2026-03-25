@@ -9,7 +9,7 @@ from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.util import get_fqn, import_from_module
 
 
-class State(MagicModel):
+class State(MagicModel, abstract=True):
     prompt: str = ""
     file_access: FileAccess = FileAccess.NONE
 

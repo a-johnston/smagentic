@@ -1,6 +1,5 @@
 from collections import defaultdict
-from collections.abc import Callable
-from typing import Any, Self
+from typing import Any, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -89,6 +88,10 @@ class MagicModel(BaseModel):
         subclasses[key] = cls
         return key
 
+    @classmethod
+    def _get_subclass(cls, name: str) -> type[Self] | None:
+        return cast(type[Self], getattr(cls, SUBCLS_ATTR).get(name))
+
     def __init_subclass__(
         cls,
         /,
@@ -120,7 +123,12 @@ class MagicModel(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _parse_into_subclass(cls, data: Any, handler: ValidatorFunctionWrapHandler) -> Self:
+    def _parse_into_subclass(
+        cls,
+        data: Any,
+        handler: ValidatorFunctionWrapHandler,
+        info: ValidationInfo,
+    ) -> Self:
         if cls == cls.get_meta_model():
             raise ValueError("Meta model cannot be instantiated")
         if not isinstance(data, dict):
@@ -130,17 +138,14 @@ class MagicModel(BaseModel):
         if cls == base:
             key = data.get(discriminator, cls.get_default_impl())
             if key:
-                subcls = getattr(cls, SUBCLS_ATTR).get(key)
-                if not subcls:
-                    ok = ", ".join(sorted(getattr(cls, SUBCLS_ATTR)))
-                    raise ValueError(
-                        f'Unknown key "{key}" for class {cls.__name__}. Registered keys are [{ok}].'
-                    )
-                return subcls.model_validate(data)
+                if subcls := cls._get_subclass(key):
+                    return subcls.model_validate(data, context=info.context)
+                ok = ", ".join(sorted(getattr(cls, SUBCLS_ATTR)))
+                msg = f'Unknown key "{key}" for class {cls.__name__}. Registered keys are [{ok}].'
+                raise ValueError(msg)
             if getattr(cls, ABSTRACT_ATTR):
-                raise ValueError(
-                    f'Abstract {cls.__name__} has no default impl and "{discriminator}" key not provided'
-                )
+                msg = f'Abstract {cls.__name__} has no default impl and "{discriminator}" key not provided'
+                raise ValueError(msg)
         else:
             field = cls.model_fields[discriminator]
             key = data.get(discriminator, field.default)
@@ -155,27 +160,6 @@ class MagicModel(BaseModel):
         return super().model_dump_json(serialize_as_any=True, **kwargs)
 
 
-def get_named_submodel_resolver(context_key: str) -> Callable:
-    """Resolves names to instances registered in the current ValidationInfo context. If the field
-    value is a string, tries to resolve that name. If the value is a tuple or list, tries to resolve
-    each value of the collection and returns a new collection. Otherwise, returns the original value.
-    A ValueError is raise if the field contains a string value which does not match a registered name.
-    """
-
-    def _resolver(v: Any, info: ValidationInfo) -> Any:
-        if isinstance(v, str):
-            instances: dict[str, Any] = (info.context or {}).get(context_key, {})
-            if v not in instances:
-                msg = f"Unknown {info.field_name} '{v}'. Available: {sorted(instances)}"
-                raise ValueError(msg)
-            return instances[v]
-        elif isinstance(v, (tuple, list)):
-            return type(v)(_resolver(vv, info) for vv in v)
-        return v
-
-    return _resolver
-
-
 class NamedMagicModel(MagicModel, meta=True):
     """Specialized MagicModel which always has a string name field. Useful mainly when validating a
     container model with an explicitly provided dict validation context. If a dict validation context
@@ -183,7 +167,7 @@ class NamedMagicModel(MagicModel, meta=True):
     if they match a registered name.
     """
 
-    name: str
+    name: str = Field(default="")
 
     @classmethod
     def _get_context_instance_map(cls, info: ValidationInfo) -> dict[str, Self] | None:
@@ -200,20 +184,22 @@ class NamedMagicModel(MagicModel, meta=True):
     ) -> Self:
         instance_map = cls._get_context_instance_map(info)
         if isinstance(value, str) and instance_map is not None:
-            if value not in instance_map:
-                known = sorted(instance_map.keys())
-                raise ValueError(f"Unknown instance key {value}; known {known}")
-            return instance_map[value]
+            if value in instance_map:
+                return instance_map[value]
+            else:
+                raise ValueError(f"No instance key {value}, valid keys are {sorted(instance_map)}")
         instance = handler(value)
-        if instance_map is not None:
-            if instance.name in instance_map:
-                msg = f"Instance key {instance.name} already exists for {instance.get_base_model().__name__}"
-                raise ValueError(msg)
-            instance_map[instance.name] = instance
+        if instance.name and instance_map is not None:
+            if existing := instance_map.get(instance.name):
+                if existing and existing != instance:
+                    msg = f"Instance key {instance.name} already exists for {instance.get_base_model().__name__}"
+                    raise ValueError(msg)
+            else:
+                instance_map[instance.name] = instance
         return instance
 
     @classmethod
-    def populate_meta_from_dict_key(cls, kind_sep: str = ":") -> BeforeValidator:
+    def meta_from_key(cls, kind_sep: str = ":") -> BeforeValidator:
         """Validator for dict[str, NamedMagicModel] fields which uses the string key to determine a
         name and optionally type to use when validating the NamedMagicModel instance. This only affects
         values which are themselves also dictionaries, before model validation.
@@ -231,7 +217,6 @@ class NamedMagicModel(MagicModel, meta=True):
                         disc = cls.get_class_discriminator()
                         if kind and disc not in v:
                             v[disc] = kind
-
             return value
 
         return BeforeValidator(validator)

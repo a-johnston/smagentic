@@ -1,7 +1,7 @@
 import inspect
 import re
 from collections.abc import Callable
-from typing import Annotated, Any, ClassVar, overload
+from typing import Annotated, Any, overload
 
 from pydantic import (
     BaseModel,
@@ -9,7 +9,7 @@ from pydantic import (
     PlainSerializer,
 )
 
-from smagentic.magic import NamedMagicModel, get_named_submodel_resolver
+from smagentic.magic import NamedMagicModel
 from smagentic.util import get_fqn, import_from_module
 
 
@@ -54,8 +54,6 @@ ToolFn = Callable[..., Any]
 
 
 class Tool(NamedMagicModel):
-    Resolver: ClassVar[Callable] = get_named_submodel_resolver("tools")
-
     description: str
     parameters: dict[str, Any]  # JSON Schema object
     handler: Annotated[str | ToolFn, PlainSerializer(get_fqn)]

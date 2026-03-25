@@ -10,7 +10,8 @@ class MockTaskStore(TaskStore):
 
 
 class MockProvider(Provider):
-    model: str = Field(default="mock")
+    name: str = Field(default="mock_provider")
+    model: str = Field(default="mock_model")
     responses: list[AssistantMessage] = Field(default_factory=list)
     _index: int = PrivateAttr(default=0)
 

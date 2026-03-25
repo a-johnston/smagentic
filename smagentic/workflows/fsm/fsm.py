@@ -14,10 +14,7 @@ class StateMachineWorkflow(Workflow):
     initial_state: str
     states: dict[str, State]
 
-    def model_post_init(self, __context: Any) -> None:
-        self._validate()
-
-    def _validate(self) -> None:
+    def model_post_init(self, _context: Any) -> None:
         if self.initial_state not in self.states:
             msg = f"initial_state '{self.initial_state}' not found in states: {sorted(self.states)}"
             raise ValueError(msg)
