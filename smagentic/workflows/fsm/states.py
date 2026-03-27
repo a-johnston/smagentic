@@ -4,12 +4,12 @@ from typing import Annotated, cast
 from pydantic import PlainSerializer
 
 from smagentic.context import FileAccess
-from smagentic.magic import MagicModel
+from smagentic.magic import NamedMagicModel
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.util import get_fqn, import_from_module
 
 
-class State(MagicModel, abstract=True):
+class State(NamedMagicModel, abstract=True):
     prompt: str = ""
     file_access: FileAccess = FileAccess.NONE
 

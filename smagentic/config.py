@@ -58,4 +58,4 @@ class Config(MagicModel):
         for mod in raw.pop("modules", []):
             importlib.import_module(mod)
 
-        return cls.model_validate(raw, context={})
+        return cls.model_validate(raw)

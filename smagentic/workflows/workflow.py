@@ -7,7 +7,7 @@ from smagentic.magic import NamedMagicModel
 from smagentic.task import PendingTaskStep
 
 
-class Workflow(NamedMagicModel):
+class Workflow(NamedMagicModel, abstract=True):
     description: str = ""
 
     def setup(self, task_id: str, scratch_base: Path) -> Path:

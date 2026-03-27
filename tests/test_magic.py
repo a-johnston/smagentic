@@ -55,7 +55,8 @@ class MagicModelTest(TestCase):
         with self.assertRaises(ValidationError) as exc_info:
             A(a=123)
         exc = unpack_validation_error(exc_info.exception)
-        self.assertEqual('Abstract A has no default impl and "type" key not provided', str(exc))
+        expected = 'Abstract base A has no default impl and "type" key not provided'
+        self.assertEqual(expected, str(exc))
 
     def test_init_default(self):
         setattr(A, DEFAULT_ATTR, "b")
@@ -67,7 +68,7 @@ class MagicModelTest(TestCase):
         with self.assertRaises(ValidationError) as exc_info:
             A.model_validate({"type": "d"})
         exc = unpack_validation_error(exc_info.exception)
-        self.assertEqual('Unknown key "d" for class A. Registered keys are [b, c].', str(exc))
+        self.assertEqual('Unknown key "d" for class A (known: [b, c])', str(exc))
 
     def test_wrong_key_error(self):
         with self.assertRaises(ValidationError) as exc_info:
@@ -96,7 +97,7 @@ class FoobarContainer(MagicModel):
 class NamedMagicModelTest(TestCase):
     def test_context_registration_and_string_resolution(self):
         raw = {"foobars": {"fizz:a": {"value": 1}, "buzz:b": {"value": 2}}, "favorite": "b"}
-        container = FoobarContainer.model_validate(raw, context={})
+        container = FoobarContainer.model_validate(raw)
         assert set(container.foobars.keys()) == {"fizz:a", "buzz:b"}
         a = container.foobars["fizz:a"]
         b = container.foobars["buzz:b"]

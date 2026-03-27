@@ -1,4 +1,7 @@
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any, Self, cast
 
 from pydantic import (
@@ -10,6 +13,7 @@ from pydantic import (
     ValidatorFunctionWrapHandler,
     model_validator,
 )
+from pydantic.config import ExtraValues
 
 from smagentic.util import to_snake
 
@@ -21,6 +25,53 @@ DEFAULT_ATTR = "_default_"
 ABSTRACT_ATTR = "_abstract_"
 CLASS_DISCRIMINATOR_ATTR = "_key_"
 DEFAULT_CLASS_DISCRIMINATOR = "type"
+
+
+MagicContextFrame = dict[type["NamedMagicModel"], dict[str, "NamedMagicModel"]]
+
+
+@dataclass
+class MagicInstanceContext:
+    context_stack: list[MagicContextFrame] = field(default_factory=list)
+
+    def push(self) -> Self:
+        self.context_stack.append(defaultdict(dict))
+        return self
+
+    def pop(self) -> Self:
+        self.context_stack.pop()
+        return self
+
+    def get[T: NamedMagicModel](self, cls: type[T], key: str) -> T | None:
+        for context in (self.context_stack[i] for i in range(len(self.context_stack) - 1, -1, -1)):
+            if key in context[cls]:
+                return cast(T, context[cls][key])
+        return None
+
+    def put[T: NamedMagicModel](self, cls: type[T], instance: T) -> None:
+        instance_map = self.context_stack[-1][cls]
+        if instance.name in instance_map:
+            msg = f"Key {instance.name} already registered in current frame for {cls.__name__}"
+            raise ValueError(msg)
+        instance_map[instance.name] = instance
+
+    def get_names_for_type[T: NamedMagicModel](self, cls: type[T]) -> Iterator[str]:
+        for context in self.context_stack:
+            yield from context[cls]
+
+    @classmethod
+    def get_context(cls, info: ValidationInfo) -> MagicInstanceContext | None:
+        return info.context if isinstance(info.context, MagicInstanceContext) else None
+
+    @classmethod
+    @contextmanager
+    def enter_frame(cls, info: ValidationInfo) -> Iterator[Self | None]:
+        if context := cls.get_context(info):
+            context.push()
+            yield context
+            context.pop()
+        else:
+            yield None
 
 
 class MagicModel(BaseModel):
@@ -104,7 +155,7 @@ class MagicModel(BaseModel):
         super().__init_subclass__(**kwargs)
         if meta:
             if any((key, abstract, default)):
-                raise ValueError(f"{cls}: 'meta' incompatible with key/abstract/default")
+                raise ValueError(f"{cls}: 'meta' incompatible with other options")
             setattr(cls, META_ATTR, cls)
             return
         if cls == cls.get_base_model():
@@ -113,8 +164,8 @@ class MagicModel(BaseModel):
             setattr(cls, ABSTRACT_ATTR, abstract)
             setattr(cls, DEFAULT_ATTR, default)
         else:
-            if any((abstract, default)):
-                raise ValueError(f"{cls}: Only base model classes can provide abstract/default")
+            if default or abstract:
+                raise ValueError(f"{cls}: Only base model classes can provide default or abstract")
             key = cls._register_subclass(key)
             discriminator = cls.get_class_discriminator()
             if not hasattr(cls, discriminator):
@@ -132,7 +183,8 @@ class MagicModel(BaseModel):
         if cls == cls.get_meta_model():
             raise ValueError("Meta model cannot be instantiated")
         if not isinstance(data, dict):
-            return handler(data)
+            with MagicInstanceContext.enter_frame(info):
+                return handler(data)
         base = cls.get_base_model()
         discriminator = cls.get_class_discriminator()
         if cls == base:
@@ -141,17 +193,19 @@ class MagicModel(BaseModel):
                 if subcls := cls._get_subclass(key):
                     return subcls.model_validate(data, context=info.context)
                 ok = ", ".join(sorted(getattr(cls, SUBCLS_ATTR)))
-                msg = f'Unknown key "{key}" for class {cls.__name__}. Registered keys are [{ok}].'
+                msg = f'Unknown key "{key}" for class {cls.__name__} (known: [{ok}])'
                 raise ValueError(msg)
-            if getattr(cls, ABSTRACT_ATTR):
-                msg = f'Abstract {cls.__name__} has no default impl and "{discriminator}" key not provided'
+            if cls.is_abstract():
+                msg = f'Abstract base {cls.__name__} has no default impl and "{discriminator}" key not provided'
                 raise ValueError(msg)
         else:
             field = cls.model_fields[discriminator]
             key = data.get(discriminator, field.default)
             if field.default != key:
-                raise ValueError(f"Tried to instantiate {cls.__name__} with {discriminator}={key}")
-        return handler(data)
+                msg = f"Tried to instantiate {cls.__name__} with {discriminator}={key}"
+                raise ValueError(msg)
+        with MagicInstanceContext.enter_frame(info):
+            return handler(data)
 
     def model_dump(self, **kwargs) -> dict[str, Any]:
         return super().model_dump(serialize_as_any=True, **kwargs)
@@ -159,43 +213,65 @@ class MagicModel(BaseModel):
     def model_dump_json(self, **kwargs) -> str:
         return super().model_dump_json(serialize_as_any=True, **kwargs)
 
+    @classmethod
+    def model_validate(
+        cls,
+        obj: Any,
+        *,
+        strict: bool | None = None,
+        extra: ExtraValues | None = None,
+        from_attributes: bool | None = None,
+        context: Any = None,
+        by_alias: bool | None = None,
+        by_name: bool | None = None,
+    ) -> Self:
+        if context is None:
+            context = MagicInstanceContext()
+        return super().model_validate(
+            obj,
+            strict=strict,
+            extra=extra,
+            from_attributes=from_attributes,
+            context=context,
+            by_alias=by_alias,
+            by_name=by_name,
+        )
+
 
 class NamedMagicModel(MagicModel, meta=True):
-    """Specialized MagicModel which always has a string name field. Useful mainly when validating a
-    container model with an explicitly provided dict validation context. If a dict validation context
-    is provided, instances are registered by name into it and strings resolve to existing instances
-    if they match a registered name.
+    """Specialized MagicModel which always has a string name field. If validating with a
+    MagicInstanceContext context, instances are registered by name into it and strings
+    resolve to existing instances if they match a registered name.
     """
 
     name: str = Field(default="")
-
-    @classmethod
-    def _get_context_instance_map(cls, info: ValidationInfo) -> dict[str, Self] | None:
-        # ["magic_instances"][base model class][name] -> instance
-        if not isinstance(info.context, dict):
-            return None
-        info.context.setdefault("magic_instances", defaultdict(dict))
-        return info.context["magic_instances"][cls.get_base_model()]
 
     @model_validator(mode="wrap")
     @classmethod
     def _resolve_or_update_instance_map(
         cls, value: Any, handler: ModelWrapValidatorHandler, info: ValidationInfo
     ) -> Self:
-        instance_map = cls._get_context_instance_map(info)
-        if isinstance(value, str) and instance_map is not None:
-            if value in instance_map:
-                return instance_map[value]
+        magic_context = MagicInstanceContext.get_context(info)
+        if isinstance(value, str) and magic_context:
+            if instance := magic_context.get(cls, value):
+                return instance
             else:
-                raise ValueError(f"No instance key {value}, valid keys are {sorted(instance_map)}")
+                options = sorted(set(magic_context.get_names_for_type(cls)))
+                raise ValueError(f"No instance key {value}, valid keys are {options}")
+        # Note: This handler calls the base MagicModel wrap validator which handles the context
+        # frame for this instance. After handler returns, we are back in the parent frame so the
+        # call to magic_context.put only registers in the parent, if there is one. The base wrap
+        # validator does not enter a new context frame when switching from a base to a concrete
+        # type, so if a subclass is instanced via its base class this method will be invoked for
+        # and the instance will be registered for both classes.
         instance = handler(value)
-        if instance.name and instance_map is not None:
-            if existing := instance_map.get(instance.name):
+        if instance.name and magic_context:
+            if existing := magic_context.get(cls, instance.name):
                 if existing and existing != instance:
                     msg = f"Instance key {instance.name} already exists for {instance.get_base_model().__name__}"
                     raise ValueError(msg)
             else:
-                instance_map[instance.name] = instance
+                magic_context.put(cls, instance)
         return instance
 
     @classmethod
