@@ -32,8 +32,7 @@ python -m smagentic.server config1.yaml config2.yaml [--host 0.0.0.0] [--port 80
 
 - Accepts one or more config file paths as positional arguments; at least one is required.
 - Each file is loaded independently as its own `Config` instance via `Config.load(path)`. Configs are never merged.
-- Workflow names are namespaced as `<config-stem>/<workflow-name>` (e.g. `code_review/summarize`). The `workflow.name` field is rewritten to the namespaced form immediately after loading so that `step.workflow_name` validation inside the runner remains consistent.
-- If two configs produce the same namespaced name it is a startup error.
+- Workflow names must be unique across all loaded configs. Duplicate workflow names across configs are a startup error.
 - The server creates one `Runner` (default `num_workers=1`) and one `TaskStore` (default path) shared across all loaded configs. `Config` no longer carries runner or store fields.
 - The `Runner` and `TaskStore` are started in the FastAPI lifespan and stopped on shutdown.
 

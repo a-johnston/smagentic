@@ -11,6 +11,7 @@ import sys
 from smagentic import (
     Agent,
     Runner,
+    StopAction,
 )
 from smagentic.providers import AnthropicProvider
 from smagentic.task import TaskStatus
@@ -67,19 +68,26 @@ async def main(task_message: str) -> None:
     print(f"Task: {task_message}\n")
 
     result = await Runner().run(workflow, task_message)
-    step = result.last_action.task
-    match result.status:
-        case TaskStatus.SUCCESS:
-            print("=" * 60)
-            print(f"Completed in {step.step} steps")
-            print("=" * 60)
-            print(step.previous.message)
-        case TaskStatus.ERROR:
-            print(f"Failed: message={step.message!r} exception={step.exception!r}", file=sys.stderr)
-            sys.exit(1)
-        case _:
-            print(f"Unexpected result status: {result.status}", file=sys.stderr)
-            sys.exit(1)
+    if isinstance(result.last_action, StopAction):
+        step = result.last_action.task
+        match result.status:
+            case TaskStatus.SUCCESS:
+                print("=" * 60)
+                print(f"Completed in {step.step} steps")
+                print("=" * 60)
+                print(step.previous.message)
+            case TaskStatus.ERROR:
+                print(
+                    f"Failed: message={step.message!r} exception={step.exception!r}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            case _:
+                print(f"Unexpected result status: {result.status}", file=sys.stderr)
+                sys.exit(1)
+    else:
+        print(f"Unexpected last action {result.last_action}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

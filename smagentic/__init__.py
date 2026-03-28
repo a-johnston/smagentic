@@ -1,5 +1,5 @@
 # ruff: noqa F401
-from smagentic.actions import StopAction, TaskResult
+from smagentic.actions import StopAction, PendingAction, NextAction, TaskResult
 from smagentic.agent import Agent
 from smagentic.config import Config
 from smagentic.context import TaskContext

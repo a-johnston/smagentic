@@ -63,6 +63,7 @@ async def test_revision_cycle():
     result = await Runner().run(workflow, "Do something")
 
     assert result.status == TaskStatus.SUCCESS
+    assert isinstance(result.last_action, StopAction)
     assert result.last_action.task.step == 5
     assert result.last_action.task.previous.message == "Approved: revised code"
 
@@ -88,6 +89,7 @@ def test_task_store_roundtrip():
     from smagentic.actions import PendingAction
     from smagentic.store import TaskStore
     from smagentic.task import PendingTaskStep
+
     step = PendingTaskStep(workflow_name="wf", state_name="ask")
     action = PendingAction(task=step, prompt="What next?", transitions=["a", "b"])
     with tempfile.TemporaryDirectory() as d:
@@ -106,6 +108,7 @@ async def test_pending_action_stored_and_result_emitted():
     from smagentic.store import TaskStore
     from smagentic.task import InitialTaskStep
     from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
+
     provider = MockProvider(responses=[make_transition_response("ask_user", "first output")])
     agent = Agent(name="agent", provider=provider, system_prompt="")
     workflow = StateMachineWorkflow(
