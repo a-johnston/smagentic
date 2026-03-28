@@ -1,7 +1,8 @@
 from fastapi import APIRouter, HTTPException, Request
 
+from smagentic.runner import Runner
 from smagentic.task import InitialTaskStep, PendingTaskStep, TaskStep
-from smagentic.workflows.workflow import Workflow
+from smagentic.workflows import Workflow
 
 from .app import TaskRegistry
 
@@ -10,7 +11,7 @@ router = APIRouter()
 
 @router.post("/tasks", status_code=201)
 async def submit_task(step: TaskStep, request: Request) -> dict[str, str]:
-    runner = request.app.state.runner
+    runner: Runner = request.app.state.runner
     registry: TaskRegistry = request.app.state.registry
     workflows: dict[str, Workflow] = request.app.state.workflows
 
