@@ -1,5 +1,6 @@
+from typing import Any
+
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
 
 from smagentic.actions import TaskResult
 from smagentic.runner import Runner
@@ -39,7 +40,7 @@ async def submit_task(step: TaskStep, request: Request) -> dict[str, str]:
 
 
 @router.get("/tasks")
-async def list_tasks(request: Request) -> list[dict]:
+async def list_tasks(request: Request) -> list[dict[str, Any]]:
     registry: TaskRegistry = request.app.state.registry
     return [
         {
@@ -53,13 +54,13 @@ async def list_tasks(request: Request) -> list[dict]:
 
 
 @router.get("/tasks/{task_id}")
-async def get_task(task_id: str, request: Request) -> JSONResponse:
+async def get_task(task_id: str, request: Request) -> dict[str, Any]:
     registry: TaskRegistry = request.app.state.registry
     entry = registry.get(task_id)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
 
-    body: dict = {
+    body: dict[str, Any] = {
         "task_id": entry["task_id"],
         "workflow_name": entry["workflow_name"],
         "status": entry["status"],
@@ -74,4 +75,4 @@ async def get_task(task_id: str, request: Request) -> JSONResponse:
             body["result"] = result.model_dump(mode="json")
             body["pending_action"] = result.last_action.model_dump(mode="json")
 
-    return JSONResponse(content=body)
+    return body

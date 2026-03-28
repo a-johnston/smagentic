@@ -76,17 +76,7 @@ def test_create_app_single_config(tmp_path):
 
 
 def test_get_tasks_empty(tmp_path):
-    cfg = tmp_path / "cfg.yaml"
-    cfg.write_text(
-        "workflows:\n"
-        "  state_machine:simplewf:\n"
-        "    initial_state: done\n"
-        "    states:\n"
-        "      done:\n"
-        "        type: terminal\n"
-    )
-    app = create_app([cfg], store_dir=tmp_path / "store")
-    with TestClient(app) as client:
+    with TestClient(_make_app(tmp_path)) as client:
         resp = client.get("/tasks")
     assert resp.status_code == 200
     assert resp.json() == []
@@ -115,6 +105,9 @@ def test_get_task_by_id(tmp_path):
     assert resp.status_code == 200
     data = resp.json()
     assert data["task_id"] == step.task_id
+    assert data["workflow_name"] == "simplewf"
+    assert data["status"] in ("running", "success")
+    assert "step" in data
 
 
 def test_get_task_not_found(tmp_path):
@@ -138,6 +131,8 @@ def test_get_task_completed(tmp_path):
             if data["status"] in ("success", "error"):
                 break
             time.sleep(0.05)
+        else:
+            pytest.fail("timed out waiting for task to complete")
     assert data["status"] == "success"
     assert data["result"] is not None
     assert "pending_action" not in data
