@@ -1,5 +1,3 @@
-import pytest
-
 from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.store import MemoryTaskStore, status_from_action
 from smagentic.task import InitialTaskStep, PendingTaskStep
