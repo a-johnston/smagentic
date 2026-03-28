@@ -45,7 +45,7 @@ class MagicInstanceContext:
 
     def get[T: NamedMagicModel](self, cls: type[T], key: str) -> T | None:
         for context in (self.context_stack[i] for i in range(len(self.context_stack) - 1, -1, -1)):
-            if key in context[cls]:
+            if cls in context and key in context[cls]:
                 return cast(T, context[cls][key])
         return None
 
@@ -292,20 +292,24 @@ class NamedMagicModel(MagicModel, meta=True):
 
         def validator(value: Any, info: ValidationInfo) -> Any:
             if isinstance(value, dict):
-                new_map = {} if update_key else value
-                for name, v in value.items():
-                    if isinstance(v, dict):
-                        kind = ""
-                        if isinstance(name, str) and kind_sep and kind_sep in name:
-                            kind, name = name.split(kind_sep, 1)
-                        name = v.setdefault("name", name)
+                new_map = {}
+                for k, v in value.items():
+                    new_v = v
+                    if isinstance(k, str) and isinstance(v, dict):
+                        new_v = dict(v)
+                        if kind_sep and kind_sep in k:
+                            kind, name = k.split(kind_sep, 1)
+                        else:
+                            kind, name = "", k
+                        name = new_v.setdefault("name", name)
                         disc = cls.get_class_discriminator()
-                        if kind and disc not in v:
-                            v[disc] = kind
-                    if update_key:
-                        if name in new_map:
-                            raise ValueError(f"Key {name!r} already in validated map")
-                        new_map[name] = v
+                        if kind and disc not in new_v:
+                            new_v[disc] = kind
+                        if update_key:
+                            k = name
+                    if k in new_map:
+                        raise ValueError(f"Key {k!r} already in validated map")
+                    new_map[k] = new_v
 
                 return new_map
             return value
