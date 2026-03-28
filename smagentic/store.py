@@ -1,50 +1,48 @@
-import logging
-import os
-from pathlib import Path
+from abc import ABC, abstractmethod
 
-from smagentic.actions import PendingAction
-from smagentic.magic import MagicModel
-
-log = logging.getLogger(__name__)
-
-DEFAULT_STORE_DIR = Path(
-    os.environ.get("SMAGENTIC_STORE_DIR", Path.home() / ".smagentic" / "tasks")
-)
+from smagentic.actions import Action, NextAction, PendingAction, StopAction
 
 
-class TaskStore(MagicModel):
-    """File-backed store for pending tasks waiting for user input.
+def status_from_action(action: Action) -> str:
+    if isinstance(action, NextAction):
+        return "running"
+    if isinstance(action, PendingAction):
+        return "pending_input"
+    if isinstance(action, StopAction):
+        return "error" if action.task.exception else "success"
+    return "running"
 
-    Each pending task is a JSON file named <task_id>.json under the store
-    directory. The store directory defaults to ~/.smagentic/tasks/ but can be
-    overridden via the SMAGENTIC_STORE_DIR environment variable.
-    """
 
-    def __init__(self, directory: Path | str | None = None) -> None:
-        self._dir = Path(directory) if directory else DEFAULT_STORE_DIR
-        self._dir.mkdir(parents=True, exist_ok=True)
+class TaskStore(ABC):
+    @abstractmethod
+    def update(self, action: Action) -> None:
+        """Save or overwrite the last known action. task_id extracted from action.task."""
 
-    def save(self, pending: PendingAction) -> None:
-        path = self._dir / f"{pending.task.task_id}.json"
-        path.write_text(pending.model_dump_json(indent=2))
+    @abstractmethod
+    def get(self, task_id: str) -> Action | None:
+        """Return the last known action for task_id, or None if not tracked."""
 
-    def load(self, task_id: str) -> PendingAction:
-        path = self._dir / f"{task_id}.json"
-        if not path.exists():
-            raise KeyError(f"No pending task '{task_id}'")
-        return PendingAction.model_validate_json(path.read_text())
+    @abstractmethod
+    def list_all(self) -> list[Action]:
+        """Return the last known action for every tracked task."""
 
-    def list_pending(self) -> list[PendingAction]:
-        result = []
-        for p in sorted(self._dir.glob("*.json"), key=lambda f: f.stat().st_mtime):
-            try:
-                result.append(PendingAction.model_validate_json(p.read_text()))
-            except ValueError, OSError:
-                log.warning("Skipping unreadable pending task file %s", p)
-        return result
+    @abstractmethod
+    def has(self, task_id: str) -> bool:
+        """Return True if task_id is tracked."""
 
-    def delete(self, task_id: str) -> None:
-        (self._dir / f"{task_id}.json").unlink(missing_ok=True)
 
-    def exists(self, task_id: str) -> bool:
-        return (self._dir / f"{task_id}.json").exists()
+class MemoryTaskStore(TaskStore):
+    def __init__(self) -> None:
+        self._store: dict[str, Action] = {}
+
+    def update(self, action: Action) -> None:
+        self._store[action.task.task_id] = action
+
+    def get(self, task_id: str) -> Action | None:
+        return self._store.get(task_id)
+
+    def list_all(self) -> list[Action]:
+        return list(self._store.values())
+
+    def has(self, task_id: str) -> bool:
+        return task_id in self._store
