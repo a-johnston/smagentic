@@ -17,4 +17,5 @@ def main() -> None:
     uvicorn.run(app, host=args.host, port=args.port)
 
 
-main()
+if __name__ == "__main__":
+    main()

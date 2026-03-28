@@ -1,15 +1,19 @@
 import asyncio
+import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
 
-from smagentic.actions import TaskResult
+from smagentic.actions import PendingAction, StopAction, TaskResult
 from smagentic.config import Config
 from smagentic.runner import Runner
 from smagentic.store import TaskStore
 from smagentic.task import TaskStatus
+
+log = logging.getLogger(__name__)
 
 
 class TaskRegistry:
@@ -37,7 +41,8 @@ class TaskRegistry:
             TaskStatus.PENDING_INPUT: "pending_input",
         }
         entry["status"] = status_map[result.status]
-        entry["step"] = result.last_action.task.step
+        if isinstance(result.last_action, (PendingAction, StopAction)):
+            entry["step"] = result.last_action.task.step
         entry["result"] = result
 
     def get(self, task_id: str) -> dict[str, Any] | None:
@@ -53,11 +58,14 @@ class TaskRegistry:
 async def _collect_results(runner: Runner, registry: TaskRegistry) -> None:
     while True:
         result = await runner._results.get()
-        registry.update(result)
+        try:
+            registry.update(result)
+        except Exception:
+            log.exception("Error updating registry for task %s", result.task_id)
 
 
 def create_app(config_paths: list[Path], store_dir: Path | None = None) -> FastAPI:
-    configs = [Config.load(Path(p)) for p in config_paths]
+    configs = [Config.load(p) for p in config_paths]
 
     # Build unified workflow map, enforcing name uniqueness
     workflows: dict[str, Any] = {}
@@ -70,7 +78,7 @@ def create_app(config_paths: list[Path], store_dir: Path | None = None) -> FastA
             workflows[workflow.name] = workflow
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store = TaskStore(directory=store_dir)
         runner = Runner()
         registry = TaskRegistry()
