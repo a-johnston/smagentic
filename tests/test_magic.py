@@ -97,6 +97,17 @@ class NoUpdateKeyFoobarContainer(MagicModel):
     foobars: Annotated[dict[str, FooBar], FooBar.meta_from_key()]
 
 
+class ForwardRefContainer(MagicModel):
+    # favorite appears before foobars — tests forward reference resolution
+    favorite: FooBar
+    foobars: Annotated[dict[str, FooBar], FooBar.meta_from_key(update_key=True)]
+
+
+class BuzzOnlyContainer(MagicModel):
+    foobars: Annotated[dict[str, FooBar], FooBar.meta_from_key(update_key=True)]
+    favorite_buzz: BuzzFooBar
+
+
 class NamedMagicModelTest(TestCase):
     def test_context_registration_and_string_resolution(self):
         raw = {"foobars": {"fizz:a": {"value": 1}, "buzz:b": {"value": 2}}, "favorite": "b"}
@@ -128,6 +139,37 @@ class NamedMagicModelTest(TestCase):
         exc = unpack_validation_error(exc_info.exception)
         expected = "Key 'a' already registered in current frame for FizzFooBar"
         self.assertEqual(str(exc), expected)
+
+    def test_top_level_named_model_validation(self):
+        # Validating a NamedMagicModel as root (no parent MagicModel) should not raise
+        raw = {"type": "fizz", "name": "standalone", "value": 42}
+        instance = FooBar.model_validate(raw)
+        assert isinstance(instance, FizzFooBar)
+        assert instance.name == "standalone"
+
+    def test_forward_reference_order_error(self):
+        # 'favorite' field is defined before 'foobars', so the reference cannot be resolved
+        raw = {"favorite": "a", "foobars": {"fizz:a": {"value": 1}}}
+        with self.assertRaises(ValidationError) as exc_info:
+            ForwardRefContainer.model_validate(raw)
+        exc = unpack_validation_error(exc_info.exception)
+        assert "valid keys are []" in str(exc)
+
+    def test_string_reference_not_found(self):
+        raw = {"foobars": {"fizz:a": {"value": 1}}, "favorite": "missing"}
+        with self.assertRaises(ValidationError) as exc_info:
+            FoobarContainer.model_validate(raw)
+        exc = unpack_validation_error(exc_info.exception)
+        assert "'missing'" in str(exc)
+        assert "valid keys are ['a']" in str(exc)
+
+    def test_concrete_type_mismatch_hint(self):
+        # 'a' is registered as FizzFooBar but favorite_buzz expects BuzzFooBar
+        raw = {"foobars": {"fizz:a": {"value": 1}}, "favorite_buzz": "a"}
+        with self.assertRaises(ValidationError) as exc_info:
+            BuzzOnlyContainer.model_validate(raw)
+        exc = unpack_validation_error(exc_info.exception)
+        assert "FizzFooBar" in str(exc)
 
     def test_dict_instance_name_conflict(self):
         raw = {

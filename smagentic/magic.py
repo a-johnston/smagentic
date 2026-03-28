@@ -44,12 +44,14 @@ class MagicInstanceContext:
     context_stack: list[MagicContextFrame] = field(default_factory=list)
 
     def get[T: NamedMagicModel](self, cls: type[T], key: str) -> T | None:
-        for context in (self.context_stack[i] for i in range(len(self.context_stack) - 1, -1, -1)):
+        for context in reversed(self.context_stack):
             if cls in context and key in context[cls]:
                 return cast(T, context[cls][key])
         return None
 
     def put[T: NamedMagicModel](self, cls: type[T], instance: T) -> None:
+        if not self.context_stack:
+            return
         instance_map = self.context_stack[-1][cls]
         if instance.name in instance_map:
             msg = f"Key {instance.name!r} already registered in current frame for {cls.__name__}"
@@ -72,13 +74,22 @@ class MagicInstanceContext:
     def get_context(cls, info: ValidationInfo) -> MagicInstanceContext | None:
         return info.context if isinstance(info.context, MagicInstanceContext) else None
 
+    def find_registered_type(self, key: str) -> type[NamedMagicModel] | None:
+        """Find the most specific type under which `key` is registered in any frame."""
+        for frame in reversed(self.context_stack):
+            found = (cls for cls, instances in frame.items() if key in instances)
+            return max(found, key=lambda c: len(c.__mro__), default=None)
+        return None
+
     @classmethod
     @contextmanager
     def enter_frame(cls, info: ValidationInfo) -> Iterator[Self | None]:
         if context := cls.get_context(info):
             context._push_frame()
-            yield context
-            context._pop_frame()
+            try:
+                yield context
+            finally:
+                context._pop_frame()
         else:
             yield None
 
@@ -269,7 +280,10 @@ class NamedMagicModel(MagicModel, meta=True):
                 return instance
             else:
                 options = sorted(set(magic_context.get_names_for_type(cls)))
-                raise ValueError(f"No instance key {value}, valid keys are {options}")
+                msg = f"No instance {value!r} for {cls.__name__}, valid keys are {options}"
+                if found_as := magic_context.find_registered_type(value):
+                    msg += f"; {value!r} is registered as {found_as.__name__}"
+                raise ValueError(msg)
         # Note: This handler calls the base MagicModel wrap validator which handles the context
         # frame for this instance. After handler returns, we are back in the parent frame so the
         # call to magic_context.put only registers in the parent, if there is one. The base wrap
