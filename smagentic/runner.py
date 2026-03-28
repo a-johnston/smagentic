@@ -4,10 +4,9 @@ from typing import TYPE_CHECKING, Any, Self
 
 from pydantic import Field, PrivateAttr
 
-from smagentic.actions import NextAction, PendingAction, StopAction
+from smagentic.actions import NextAction, PendingAction, StopAction, TaskResult
 from smagentic.magic import MagicModel
 from smagentic.queue import MemoryStateQueue, PendingTaskStep, StateQueue
-from smagentic.task import TaskResult
 from smagentic.workflows import Workflow
 
 if TYPE_CHECKING:
@@ -40,10 +39,10 @@ class Worker:
         try:
             workflow = self.workflows[task.workflow_name]
         except KeyError as exc:
-            msg = f"[{task.short_id()}] Unknown workflow '{task.workflow_name}'%s"
+            msg = f"[{task.short_id()}] Unknown workflow '{task.workflow_name}'"
             log.error(msg)
-            # TODO: This error could be recovered if the workflow is reintroduced
-            await self.results.put(task.finalize(msg, exception=exc).into_result())
+            finalized = task.finalize(msg, exception=exc)
+            await self.results.put(StopAction(task=finalized).into_result())
             return
 
         action = await workflow.process_step(task)
@@ -51,11 +50,10 @@ class Worker:
             await self.queue.put(action.task)
         elif isinstance(action, PendingAction):
             log.info("[%s] paused at state '%s'", task.short_id(), task.state_name)
-            # TODO: Write to a pending store
-            # await self._results.put(task.into_result(status=TaskStatus.PENDING_INPUT))
+            # TODO: Write to pending store — wired in Task 3
         elif isinstance(action, StopAction):
-            log.info("[%s] task complete (%d steps)", task.step_id[:8], task.step)
-            await self.results.put(action.task.into_result())
+            log.info("[%s] task complete (%d steps)", task.short_id(), task.step)
+            await self.results.put(action.into_result())
 
 
 class Runner(MagicModel):

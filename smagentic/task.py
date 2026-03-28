@@ -13,13 +13,6 @@ class TaskStatus(Enum):
     PENDING_INPUT = 3
 
 
-class TaskResult(MagicModel):
-    task_id: str
-    workflow_name: str
-    final_step: FinalizedTaskStep
-    status: TaskStatus
-
-
 class TaskStep(MagicModel):
     workflow_name: str
     state_name: str
@@ -70,12 +63,6 @@ class FinalizedTaskStep(TaskStep):
             state_name=next_state_name,
             step=self.step + 1,
             maybe_previous=self,
-        )
-
-    def into_result(self) -> TaskResult:
-        status = TaskStatus.ERROR if self.exception else TaskStatus.SUCCESS
-        return TaskResult(
-            task_id=self.task_id, workflow_name=self.workflow_name, final_step=self, status=status
         )
 
 

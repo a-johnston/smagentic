@@ -1,6 +1,7 @@
 import pytest
 
 from smagentic import Agent, Runner, TaskStatus
+from smagentic.actions import StopAction  # new import location
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
 
 from .helpers import MockProvider, make_transition_response
@@ -21,10 +22,11 @@ async def test_single_state_to_terminal():
     result = await Runner().run(workflow, "Do something")
 
     assert result.status == TaskStatus.SUCCESS
-    assert result.final_step.message == "done"
-    assert result.final_step.step == 2
-    assert result.final_step.previous.message == "Here is the output"
-    assert result.final_step.previous.step == 1
+    assert isinstance(result.last_action, StopAction)
+    assert result.last_action.task.message == "done"
+    assert result.last_action.task.step == 2
+    assert result.last_action.task.previous.message == "Here is the output"
+    assert result.last_action.task.previous.step == 1
 
 
 @pytest.mark.asyncio
@@ -59,5 +61,22 @@ async def test_revision_cycle():
     result = await Runner().run(workflow, "Do something")
 
     assert result.status == TaskStatus.SUCCESS
-    assert result.final_step.step == 5
-    assert result.final_step.previous.message == "Approved: revised code"
+    assert result.last_action.task.step == 5
+    assert result.last_action.task.previous.message == "Approved: revised code"
+
+
+@pytest.mark.asyncio
+async def test_result_carries_stop_action():
+    provider = MockProvider(responses=[make_transition_response("done", "output")])
+    agent = Agent(name="agent", provider=provider, system_prompt="")
+    workflow = StateMachineWorkflow(
+        name="test_shape",
+        initial_state="work",
+        states={
+            "work": AgentState(agent=agent, transitions=["done"], state_prompt=""),
+            "done": TerminalState(),
+        },
+    )
+    result = await Runner().run(workflow, "go")
+    assert isinstance(result.last_action, StopAction)
+    assert result.last_action.task.message == ""
