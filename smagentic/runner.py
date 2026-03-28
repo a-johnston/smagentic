@@ -6,9 +6,9 @@ from pydantic import Field, PrivateAttr
 
 from smagentic.actions import NextAction, PendingAction, StopAction, TaskResult
 from smagentic.magic import MagicModel
-from smagentic.queue import MemoryStateQueue, PendingTaskStep, StateQueue
+from smagentic.queue import MemoryStateQueue, StateQueue
 from smagentic.store import TaskStore
-from smagentic.task import InitialTaskStep
+from smagentic.task import InitialTaskStep, PendingTaskStep
 from smagentic.workflows import Workflow
 
 log = logging.getLogger(__name__)

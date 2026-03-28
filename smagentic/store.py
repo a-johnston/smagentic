@@ -1,9 +1,11 @@
-import contextlib
+import logging
 import os
 from pathlib import Path
 
 from smagentic.actions import PendingAction
 from smagentic.magic import MagicModel
+
+log = logging.getLogger(__name__)
 
 DEFAULT_STORE_DIR = Path(
     os.environ.get("SMAGENTIC_STORE_DIR", Path.home() / ".smagentic" / "tasks")
@@ -35,8 +37,10 @@ class TaskStore(MagicModel):
     def list_pending(self) -> list[PendingAction]:
         result = []
         for p in sorted(self._dir.glob("*.json"), key=lambda f: f.stat().st_mtime):
-            with contextlib.suppress(Exception):
+            try:
                 result.append(PendingAction.model_validate_json(p.read_text()))
+            except (ValueError, OSError):
+                log.warning("Skipping unreadable pending task file %s", p)
         return result
 
     def delete(self, task_id: str) -> None:
