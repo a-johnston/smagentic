@@ -1,4 +1,6 @@
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -71,3 +73,71 @@ def test_create_app_single_config(tmp_path):
     cfg.write_text("workflows:\n  state_machine:mywf:\n    initial_state: done\n    states:\n      done:\n        type: terminal\n")
     app = create_app([cfg])
     assert app is not None
+
+
+def test_get_tasks_empty(tmp_path):
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(
+        "workflows:\n"
+        "  state_machine:simplewf:\n"
+        "    initial_state: done\n"
+        "    states:\n"
+        "      done:\n"
+        "        type: terminal\n"
+    )
+    app = create_app([cfg], store_dir=tmp_path / "store")
+    with TestClient(app) as client:
+        resp = client.get("/tasks")
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+def test_get_tasks_after_submit(tmp_path):
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
+        client.post("/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"})
+        resp = client.get("/tasks")
+    assert resp.status_code == 200
+    tasks = resp.json()
+    assert len(tasks) == 1
+    assert tasks[0]["task_id"] == step.task_id
+    assert tasks[0]["workflow_name"] == "simplewf"
+    assert tasks[0]["status"] in ("running", "success")
+
+
+def test_get_task_by_id(tmp_path):
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
+        client.post("/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"})
+        resp = client.get(f"/tasks/{step.task_id}")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["task_id"] == step.task_id
+
+
+def test_get_task_not_found(tmp_path):
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        resp = client.get("/tasks/nonexistent-id")
+    assert resp.status_code == 404
+
+
+def test_get_task_completed(tmp_path):
+    """Submit a task to the terminal workflow and poll until success."""
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
+        client.post("/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"})
+        # Poll until terminal (TerminalState resolves synchronously via the worker)
+        data = {}
+        for _ in range(20):
+            resp = client.get(f"/tasks/{step.task_id}")
+            data = resp.json()
+            if data["status"] in ("success", "error"):
+                break
+            time.sleep(0.05)
+    assert data["status"] == "success"
+    assert data["result"] is not None
+    assert "pending_action" not in data
