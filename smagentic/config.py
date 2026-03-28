@@ -7,16 +7,12 @@ from pydantic import Field
 from smagentic.agent import Agent
 from smagentic.magic import MagicModel
 from smagentic.providers import Provider
-from smagentic.runner import Runner
-from smagentic.store import TaskStore
 from smagentic.tool import Tool
 from smagentic.util import load_file, merge
 from smagentic.workflows import Workflow
 
 
 class Config(MagicModel):
-    runner: Runner = Field(default_factory=Runner)
-    store: TaskStore = Field(default_factory=TaskStore)
     providers: Annotated[dict[str, Provider], Provider.meta_from_key()] = Field(
         default_factory=dict
     )

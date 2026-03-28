@@ -148,7 +148,7 @@ class MagicModel(BaseModel):
 
     @classmethod
     def get_default_impl(cls) -> str:
-        return getattr(cls, DEFAULT_ATTR, "")
+        return getattr(cls, DEFAULT_ATTR) if DEFAULT_ATTR in dir(cls) else ""
 
     @classmethod
     def _register_subclass(cls, key: str) -> str:
@@ -181,14 +181,12 @@ class MagicModel(BaseModel):
                 raise ValueError(f"{cls}: 'meta' incompatible with other options")
             setattr(cls, META_ATTR, cls)
             return
+        setattr(cls, ABSTRACT_ATTR, abstract)
+        setattr(cls, DEFAULT_ATTR, default)
         if cls == cls.get_base_model():
             setattr(cls, SUBCLS_ATTR, {})
             setattr(cls, CLASS_DISCRIMINATOR_ATTR, key)
-            setattr(cls, ABSTRACT_ATTR, abstract)
-            setattr(cls, DEFAULT_ATTR, default)
         else:
-            if default or abstract:
-                raise ValueError(f"{cls}: Only base model classes can provide default or abstract")
             key = cls._register_subclass(key)
             discriminator = cls.get_class_discriminator()
             if not hasattr(cls, discriminator):
@@ -210,23 +208,27 @@ class MagicModel(BaseModel):
                 return handler(data)
         base = cls.get_base_model()
         discriminator = cls.get_class_discriminator()
-        if cls == base:
-            key = data.get(discriminator, cls.get_default_impl())
-            if key:
-                if subcls := cls._get_subclass(key):
+        key = data.get(discriminator, cls.get_default_impl())
+        subcls = base._get_subclass(key)
+        if subcls:
+            if issubclass(subcls, cls):
+                if subcls != cls:
                     return subcls.model_validate(data, context=info.context)
-                ok = ", ".join(sorted(getattr(cls, SUBCLS_ATTR)))
-                msg = f"Unknown key {key!r} for class {cls.__name__} (known: [{ok}])"
+                # subcls == cls falls through to final handler(data)
+            else:
+                msg = f"Key {key!r} resolved to {subcls.__name__} which is not a subclass of {cls.__name__}"
                 raise ValueError(msg)
-            if cls.is_abstract():
-                msg = f"Abstract base {cls.__name__} has no default impl and {discriminator!r} key not provided"
-                raise ValueError(msg)
-        else:
-            field = cls.model_fields[discriminator]
-            key = data.get(discriminator, field.default)
-            if field.default != key:
-                msg = f"Tried to instantiate {cls.__name__} with {discriminator}={key}"
-                raise ValueError(msg)
+        elif key:
+            ok = sorted(
+                name
+                for name, subcls in getattr(base, SUBCLS_ATTR).items()
+                if issubclass(subcls, cls)
+            )
+            msg = f"Unknown key {key!r} for class {cls.__name__} (ok: [{', '.join(ok)}])"
+            raise ValueError(msg)
+        elif cls.is_abstract():
+            msg = f"Abstract {cls.__name__} cannot be instanced"
+            raise ValueError(msg)
         with MagicInstanceContext.enter_frame(info):
             return handler(data)
 

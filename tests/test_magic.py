@@ -53,7 +53,7 @@ class MagicModelTest(TestCase):
         with self.assertRaises(ValidationError) as exc_info:
             A(a=123)
         exc = unpack_validation_error(exc_info.exception)
-        expected = "Abstract base A has no default impl and 'type' key not provided"
+        expected = "Abstract A cannot be instanced"
         self.assertEqual(expected, str(exc))
 
     def test_init_default(self):
@@ -66,13 +66,13 @@ class MagicModelTest(TestCase):
         with self.assertRaises(ValidationError) as exc_info:
             A.model_validate({"type": "d"})
         exc = unpack_validation_error(exc_info.exception)
-        self.assertEqual("Unknown key 'd' for class A (known: [b, c])", str(exc))
+        self.assertEqual("Unknown key 'd' for class A (ok: [b, c])", str(exc))
 
     def test_wrong_key_error(self):
         with self.assertRaises(ValidationError) as exc_info:
             B.model_validate({"type": "d"})
         exc = unpack_validation_error(exc_info.exception)
-        self.assertEqual("Tried to instantiate B with type=d", str(exc))
+        self.assertEqual("Unknown key 'd' for class B (ok: [b])", str(exc))
 
 
 class FooBar(NamedMagicModel, abstract=True):

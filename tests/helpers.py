@@ -1,5 +1,6 @@
 from pydantic import Field, PrivateAttr, ValidationError
 
+from smagentic.magic import MagicModel
 from smagentic.messages import AssistantMessage, TextContent, ToolCall
 from smagentic.providers import Provider
 from smagentic.store import TaskStore
@@ -39,3 +40,9 @@ def make_transition_response(to_state: str, msg: str, tool_id: str = "t1") -> As
             ),
         ],
     )
+
+
+def assert_magic_roundtrip[T: MagicModel](cls: type[T], instance: T) -> None:
+    dump = instance.model_dump()
+    new_instance = cls.model_validate(dump)
+    assert instance == new_instance

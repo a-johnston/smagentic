@@ -1,11 +1,10 @@
 from enum import Enum
-from typing import Any
-from uuid import uuid4
+from typing import Any, Literal, Self
 
 from pydantic import Field
 
 from smagentic.magic import MagicModel
-from smagentic.util import format_exc
+from smagentic.util import format_exc, uuid_str
 
 
 class TaskStatus(Enum):
@@ -24,8 +23,8 @@ class TaskResult(MagicModel):
 class TaskStep(MagicModel):
     workflow_name: str
     state_name: str
-    task_id: str = Field(default_factory=lambda: str(uuid4()))
-    step_id: str = Field(default_factory=lambda: str(uuid4()))
+    task_id: str = Field(default_factory=uuid_str)
+    step_id: str = Field(default_factory=uuid_str)
     step: int = 0
     maybe_previous: FinalizedTaskStep | None = None
 
@@ -64,14 +63,6 @@ class FinalizedTaskStep(TaskStep):
     exception: str | None = Field(default=None)
     context: dict[str, Any] = Field(default_factory=dict)
 
-    @classmethod
-    def create_initial(cls, workflow_name: str, message: str) -> FinalizedTaskStep:
-        return FinalizedTaskStep(
-            workflow_name=workflow_name,
-            state_name="",
-            message=message,
-        )
-
     def next_task(self, next_state_name: str) -> PendingTaskStep:
         return PendingTaskStep(
             task_id=self.task_id,
@@ -86,3 +77,16 @@ class FinalizedTaskStep(TaskStep):
         return TaskResult(
             task_id=self.task_id, workflow_name=self.workflow_name, final_step=self, status=status
         )
+
+
+class InitialTaskStep(FinalizedTaskStep):
+    state_name: Literal[""] = Field(default="")
+
+    @classmethod
+    def create(
+        cls,
+        workflow_name: str,
+        message: str,
+        context: dict[str, Any] | None = None,
+    ) -> Self:
+        return cls(workflow_name=workflow_name, message=message, context=context or {})

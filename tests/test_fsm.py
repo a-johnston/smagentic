@@ -1,13 +1,13 @@
 import pytest
 
-from smagentic.actions import NextAction, PendingAction
+from smagentic.actions import Action, NextAction, PendingAction
 from smagentic.agent import Agent
 from smagentic.messages import (
     AssistantMessage,
     TextContent,
 )
 from smagentic.queue import PendingTaskStep
-from smagentic.task import FinalizedTaskStep
+from smagentic.task import FinalizedTaskStep, InitialTaskStep
 from smagentic.workflows.fsm import (
     AgentState,
     MethodState,
@@ -16,11 +16,11 @@ from smagentic.workflows.fsm import (
     UserState,
 )
 
-from .helpers import MockProvider, make_transition_response
+from .helpers import MockProvider, assert_magic_roundtrip, make_transition_response
 
 
 def _make_task() -> PendingTaskStep:
-    return FinalizedTaskStep.create_initial("test", "").next_task("state")
+    return InitialTaskStep.create("test", "").next_task("state")
 
 
 @pytest.mark.asyncio
@@ -109,6 +109,7 @@ async def test_smw_next_routes_agent_to_terminal():
     assert isinstance(action, NextAction)
     assert action.task.state_name == "done"
     assert action.task.previous.message == "finished"
+    assert_magic_roundtrip(Action, action)
 
 
 @pytest.mark.asyncio
@@ -131,6 +132,7 @@ async def test_smw_next_routes_to_pending_action_on_user_state():
     assert action.transitions == ["work"]
     assert action.task.previous.state_name == "work"
     assert action.task.previous.message == "Need clarification"
+    assert_magic_roundtrip(Action, action)
 
 
 @pytest.mark.asyncio
@@ -150,6 +152,7 @@ async def test_smw_next_routes_method_state_success():
     assert isinstance(action, NextAction)
     assert action.task.state_name == "done"
     assert action.task.previous.message == "ok"
+    assert_magic_roundtrip(Action, action)
 
 
 @pytest.mark.asyncio
@@ -171,6 +174,7 @@ async def test_smw_next_routes_method_state_error():
     assert action.task.state_name == "handle"
     assert action.task.previous.message == ""
     assert action.task.previous.exception == "ValueError('bad')"
+    assert_magic_roundtrip(Action, action)
 
 
 def test_smw_validates_initial_state():

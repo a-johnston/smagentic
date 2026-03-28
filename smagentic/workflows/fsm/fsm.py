@@ -3,7 +3,7 @@ from typing import Annotated, Any
 
 from smagentic.actions import Action, NextAction, PendingAction, StopAction
 from smagentic.queue import PendingTaskStep
-from smagentic.task import FinalizedTaskStep
+from smagentic.task import FinalizedTaskStep, InitialTaskStep
 from smagentic.workflows.fsm.states import State, UserState
 from smagentic.workflows.workflow import Workflow
 
@@ -27,7 +27,7 @@ class StateMachineWorkflow(Workflow):
     def get_initial_step(
         self, message: str, context: dict[str, Any] | None = None
     ) -> PendingTaskStep:
-        return FinalizedTaskStep.create_initial(self.name, message).next_task(self.initial_state)
+        return InitialTaskStep.create(self.name, message).next_task(self.initial_state)
 
     async def process_step(self, step: PendingTaskStep) -> Action:
         if step.workflow_name != self.name:
