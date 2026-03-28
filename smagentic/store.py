@@ -1,6 +1,7 @@
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 
 from smagentic.actions import Action, NextAction, PendingAction, StopAction
+from smagentic.magic import MagicModel
 
 
 def status_from_action(action: Action) -> str:
@@ -13,7 +14,7 @@ def status_from_action(action: Action) -> str:
     return "running"
 
 
-class TaskStore(ABC):
+class TaskStore(MagicModel, abstract=True):
     @abstractmethod
     def update(self, action: Action) -> None:
         """Save or overwrite the last known action. task_id extracted from action.task."""

@@ -1,78 +1,73 @@
-from typing import Any
+from typing import cast
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
 
-from smagentic.actions import TaskResult
+from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.runner import Runner
+from smagentic.store import TaskStore, status_from_action
 from smagentic.task import InitialTaskStep, PendingTaskStep, TaskStep
 from smagentic.workflows import Workflow
-
-from .app import TaskRegistry
 
 router = APIRouter()
 
 
+class TaskSummary(BaseModel):
+    task_id: str
+    workflow_name: str
+    status: str
+    step: int
+
+
 @router.post("/tasks", status_code=201)
-async def submit_task(step: TaskStep, request: Request) -> dict[str, str]:
-    runner: Runner = request.app.state.runner
-    registry: TaskRegistry = request.app.state.registry
-    workflows: dict[str, Workflow] = request.app.state.workflows
+async def submit_task(
+    step: TaskStep,
+    request: Request,
+    overwrite: bool = False,
+) -> dict[str, str]:
+    runner = cast(Runner, request.app.state.runner)
+    store = cast(TaskStore, request.app.state.store)
+    workflows = cast(dict[str, Workflow], request.app.state.workflows)
 
     if step.workflow_name not in workflows:
         raise HTTPException(status_code=404, detail=f"Unknown workflow {step.workflow_name!r}")
 
     if isinstance(step, InitialTaskStep):
-        if registry.has(step.task_id):
+        if store.has(step.task_id):
             raise HTTPException(status_code=409, detail=f"Task {step.task_id!r} already exists")
         workflow = workflows[step.workflow_name]
         try:
             pending = workflow.process_initial_step(step)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        registry.register(step.task_id, step.workflow_name, step.step)
+        store.update(NextAction(task=pending))
         await runner.queue.put(pending)
     elif isinstance(step, PendingTaskStep):
-        if not registry.has(step.task_id):
-            registry.register(step.task_id, step.workflow_name, step.step)
+        if not store.has(step.task_id):
+            store.update(NextAction(task=step))
         await runner.queue.put(step)
 
     return {"task_id": step.task_id}
 
 
 @router.get("/tasks")
-async def list_tasks(request: Request) -> list[dict[str, Any]]:
-    registry: TaskRegistry = request.app.state.registry
+async def list_tasks(request: Request) -> list[TaskSummary]:
+    store: TaskStore = request.app.state.store
     return [
-        {
-            "task_id": e["task_id"],
-            "workflow_name": e["workflow_name"],
-            "status": e["status"],
-            "step": e["step"],
-        }
-        for e in registry.list_all()
+        TaskSummary(
+            task_id=a.task.task_id,
+            workflow_name=a.task.workflow_name,
+            status=status_from_action(a),
+            step=a.task.step,
+        )
+        for a in store.list_all()
     ]
 
 
 @router.get("/tasks/{task_id}")
-async def get_task(task_id: str, request: Request) -> dict[str, Any]:
-    registry: TaskRegistry = request.app.state.registry
-    entry = registry.get(task_id)
-    if entry is None:
+async def get_task(task_id: str, request: Request) -> NextAction | PendingAction | StopAction:
+    store = cast(TaskStore, request.app.state.store)
+    action = store.get(task_id)
+    if action is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
-
-    body: dict[str, Any] = {
-        "task_id": entry["task_id"],
-        "workflow_name": entry["workflow_name"],
-        "status": entry["status"],
-        "step": entry["step"],
-    }
-
-    result: TaskResult | None = entry["result"]
-    if result is not None:
-        if entry["status"] in ("success", "error"):
-            body["result"] = result.model_dump(mode="json")
-        elif entry["status"] == "pending_input":
-            body["result"] = result.model_dump(mode="json")
-            body["pending_action"] = result.last_action.model_dump(mode="json")
-
-    return body
+    return cast(NextAction | PendingAction | StopAction, action)
