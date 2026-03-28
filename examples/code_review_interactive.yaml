@@ -6,8 +6,7 @@ workflows:
     initial_state: implement
 
     states:
-      implement:
-        type: agent
+      agent:implement:
         agent: "implementer"
         transitions: [clarify, review, done]
         state_prompt: |
@@ -19,12 +18,10 @@ workflows:
 
           If the reviewer sends feedback, revise and call transition(to_state="review", ...) again.
 
-      clarify:
-        type: user
+      user:clarify:
         transitions: [implement]
 
-      review:
-        type: agent
+      agent:review:
         agent: "reviewer"
         transitions: [implement, done]
         state_prompt: |
@@ -33,5 +30,4 @@ workflows:
           If the code looks good, call transition(to_state="done", message=<approved code + brief summary>).
           If it needs changes, call transition(to_state="implement", message=<specific feedback>).
 
-      done:
-        type: terminal
+      terminal:done: {}

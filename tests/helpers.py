@@ -1,8 +1,12 @@
-from pydantic import Field, PrivateAttr
+from pydantic import Field, PrivateAttr, ValidationError
 
 from smagentic.messages import AssistantMessage, TextContent, ToolCall
 from smagentic.providers import Provider
 from smagentic.store import TaskStore
+
+
+def unpack_validation_error(exc: ValidationError) -> Exception:
+    return exc.errors()[0]["ctx"]["error"]
 
 
 class MockTaskStore(TaskStore):

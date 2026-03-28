@@ -1,5 +1,5 @@
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 from smagentic.actions import Action, NextAction, PendingAction, StopAction
 from smagentic.queue import PendingTaskStep
@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 
 class StateMachineWorkflow(Workflow):
     initial_state: str
-    states: dict[str, State]
+    states: Annotated[dict[str, State], State.meta_from_key(update_key=True)]
 
     def model_post_init(self, _context: Any) -> None:
         if self.initial_state not in self.states:

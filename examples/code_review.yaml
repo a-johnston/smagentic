@@ -6,9 +6,8 @@ workflows:
     initial_state: implement
 
     states:
-      implement:
+      agent:implement:
         transitions: ["review", "done"]
-        type: agent
         agent: "implementer"
         state_prompt: |
           When you have produced a complete, working implementation, call
@@ -17,9 +16,8 @@ workflows:
           If you believe the task is impossible or out of scope, call
           transition(to_state="done", message=<explanation>).
 
-      review:
+      agent:review:
         transitions: ["implement", "done"]
-        type: agent
         agent: "reviewer"
         state_prompt: |
           Evaluate the code for for correctness, edge cases, clarity, and Python best practices.
@@ -27,5 +25,4 @@ workflows:
           If the code looks good, call transition(to_state="done", message=<approved code + brief summary>).
           If it needs changes, call transition(to_state="implement", message=<specific feedback>).
 
-      done:
-        type: terminal
+      terminal:done: {}

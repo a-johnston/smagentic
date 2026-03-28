@@ -1,13 +1,11 @@
 from typing import Annotated
 from unittest import TestCase
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from smagentic.magic import DEFAULT_ATTR, MagicModel, NamedMagicModel
 
-
-def unpack_validation_error(exc: ValidationError) -> Exception:
-    return exc.errors()[0]["ctx"]["error"]
+from .helpers import unpack_validation_error
 
 
 class A(MagicModel, abstract=True):
@@ -55,7 +53,7 @@ class MagicModelTest(TestCase):
         with self.assertRaises(ValidationError) as exc_info:
             A(a=123)
         exc = unpack_validation_error(exc_info.exception)
-        expected = 'Abstract base A has no default impl and "type" key not provided'
+        expected = "Abstract base A has no default impl and 'type' key not provided"
         self.assertEqual(expected, str(exc))
 
     def test_init_default(self):
@@ -68,7 +66,7 @@ class MagicModelTest(TestCase):
         with self.assertRaises(ValidationError) as exc_info:
             A.model_validate({"type": "d"})
         exc = unpack_validation_error(exc_info.exception)
-        self.assertEqual('Unknown key "d" for class A (known: [b, c])', str(exc))
+        self.assertEqual("Unknown key 'd' for class A (known: [b, c])", str(exc))
 
     def test_wrong_key_error(self):
         with self.assertRaises(ValidationError) as exc_info:
@@ -90,17 +88,54 @@ class BuzzFooBar(FooBar):
 
 
 class FoobarContainer(MagicModel):
-    foobars: Annotated[dict[str, FooBar], FooBar.meta_from_key()]
+    foobars: Annotated[dict[str, FooBar], FooBar.meta_from_key(update_key=True)]
     favorite: FooBar
+    sub_container: FoobarContainer | None = Field(default=None)
+
+
+class NoUpdateKeyFoobarContainer(MagicModel):
+    foobars: Annotated[dict[str, FooBar], FooBar.meta_from_key()]
 
 
 class NamedMagicModelTest(TestCase):
     def test_context_registration_and_string_resolution(self):
         raw = {"foobars": {"fizz:a": {"value": 1}, "buzz:b": {"value": 2}}, "favorite": "b"}
         container = FoobarContainer.model_validate(raw)
-        assert set(container.foobars.keys()) == {"fizz:a", "buzz:b"}
-        a = container.foobars["fizz:a"]
-        b = container.foobars["buzz:b"]
+        assert set(container.foobars.keys()) == {"a", "b"}
+        a = container.foobars["a"]
+        b = container.foobars["b"]
         assert a == FizzFooBar(name="a", value=1)
         assert b == BuzzFooBar(name="b", value=2)
         assert container.favorite == b
+
+    def test_nested_models_namespaced_resolution(self):
+        raw = {
+            "foobars": {"fizz:a": {"value": 1}},
+            "favorite": "a",
+            "sub_container": {"foobars": {"fizz:a": {"value": 2}}, "favorite": "a"},
+        }
+        container = FoobarContainer.model_validate(raw)
+        assert isinstance(container.favorite, FizzFooBar)
+        assert container.favorite.value == 1
+        assert container.sub_container
+        assert isinstance(container.sub_container.favorite, FizzFooBar)
+        assert container.sub_container.favorite.value == 2
+
+    def test_registered_instance_name_conflict(self):
+        raw = {"foobars": {"fizz:a": {"value": 1}, "a": {"type": "fizz", "value": 1}}}
+        with self.assertRaises(ValidationError) as exc_info:
+            NoUpdateKeyFoobarContainer.model_validate(raw)
+        exc = unpack_validation_error(exc_info.exception)
+        expected = "Key 'a' already registered in current frame for FizzFooBar"
+        self.assertEqual(str(exc), expected)
+
+    def test_dict_instance_name_conflict(self):
+        raw = {
+            "foobars": {"fizz:a": {"value": 1}, "a": {"type": "fizz", "value": 1}},
+            "favorite": "a",
+        }
+        with self.assertRaises(ValidationError) as exc_info:
+            NoUpdateKeyFoobarContainer.model_validate(raw)
+        exc = unpack_validation_error(exc_info.exception)
+        expected = "Key 'a' already registered in current frame for FizzFooBar"
+        self.assertEqual(str(exc), expected)

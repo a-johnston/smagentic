@@ -26,21 +26,22 @@ ABSTRACT_ATTR = "_abstract_"
 CLASS_DISCRIMINATOR_ATTR = "_key_"
 DEFAULT_CLASS_DISCRIMINATOR = "type"
 
+_unspecified = object()
+
 
 MagicContextFrame = dict[type["NamedMagicModel"], dict[str, "NamedMagicModel"]]
 
 
 @dataclass
 class MagicInstanceContext:
+    """Provides heirarchical registration and lookup for NamedMagicModels. Used by default as the
+    context for MagicModel validation. Every MagicModel creates a new "frame" when validating and
+    if the validated model instance has a name, it is registered in by type and name in the frame
+    of the model containing it. Once registered, sub-models can then reference those named models
+    by string name.
+    """
+
     context_stack: list[MagicContextFrame] = field(default_factory=list)
-
-    def push(self) -> Self:
-        self.context_stack.append(defaultdict(dict))
-        return self
-
-    def pop(self) -> Self:
-        self.context_stack.pop()
-        return self
 
     def get[T: NamedMagicModel](self, cls: type[T], key: str) -> T | None:
         for context in (self.context_stack[i] for i in range(len(self.context_stack) - 1, -1, -1)):
@@ -51,13 +52,21 @@ class MagicInstanceContext:
     def put[T: NamedMagicModel](self, cls: type[T], instance: T) -> None:
         instance_map = self.context_stack[-1][cls]
         if instance.name in instance_map:
-            msg = f"Key {instance.name} already registered in current frame for {cls.__name__}"
+            msg = f"Key {instance.name!r} already registered in current frame for {cls.__name__}"
             raise ValueError(msg)
         instance_map[instance.name] = instance
 
     def get_names_for_type[T: NamedMagicModel](self, cls: type[T]) -> Iterator[str]:
         for context in self.context_stack:
             yield from context[cls]
+
+    def _push_frame(self) -> Self:
+        self.context_stack.append(defaultdict(dict))
+        return self
+
+    def _pop_frame(self) -> Self:
+        self.context_stack.pop()
+        return self
 
     @classmethod
     def get_context(cls, info: ValidationInfo) -> MagicInstanceContext | None:
@@ -67,9 +76,9 @@ class MagicInstanceContext:
     @contextmanager
     def enter_frame(cls, info: ValidationInfo) -> Iterator[Self | None]:
         if context := cls.get_context(info):
-            context.push()
+            context._push_frame()
             yield context
-            context.pop()
+            context._pop_frame()
         else:
             yield None
 
@@ -95,7 +104,10 @@ class MagicModel(BaseModel):
     round tripping. It is an error to explicitly construct a subclass with the wrong identifier. Any logic relying
     on subclass discrimination should construct instances with `model_validate`.
 
-    Extensions to MagicModel, such as NamedMagicModel, should provide meta=True without any other options.
+    Extensions to MagicModel, such as NamedMagicModel, should provide meta=True without any other options. By default,
+    model_validate will use MagicInstanceContext, which causes NamedMagicModel instances to be registered and available
+    to other models nested under the same parent model. This can be disabled by providing any other context, including
+    None.
     """
 
     def get_type_key(self) -> str:
@@ -193,10 +205,10 @@ class MagicModel(BaseModel):
                 if subcls := cls._get_subclass(key):
                     return subcls.model_validate(data, context=info.context)
                 ok = ", ".join(sorted(getattr(cls, SUBCLS_ATTR)))
-                msg = f'Unknown key "{key}" for class {cls.__name__} (known: [{ok}])'
+                msg = f"Unknown key {key!r} for class {cls.__name__} (known: [{ok}])"
                 raise ValueError(msg)
             if cls.is_abstract():
-                msg = f'Abstract base {cls.__name__} has no default impl and "{discriminator}" key not provided'
+                msg = f"Abstract base {cls.__name__} has no default impl and {discriminator!r} key not provided"
                 raise ValueError(msg)
         else:
             field = cls.model_fields[discriminator]
@@ -221,11 +233,11 @@ class MagicModel(BaseModel):
         strict: bool | None = None,
         extra: ExtraValues | None = None,
         from_attributes: bool | None = None,
-        context: Any = None,
+        context: Any = _unspecified,
         by_alias: bool | None = None,
         by_name: bool | None = None,
     ) -> Self:
-        if context is None:
+        if context == _unspecified:
             context = MagicInstanceContext()
         return super().model_validate(
             obj,
@@ -266,33 +278,36 @@ class NamedMagicModel(MagicModel, meta=True):
         # and the instance will be registered for both classes.
         instance = handler(value)
         if instance.name and magic_context:
-            if existing := magic_context.get(cls, instance.name):
-                if existing and existing != instance:
-                    msg = f"Instance key {instance.name} already exists for {instance.get_base_model().__name__}"
-                    raise ValueError(msg)
-            else:
-                magic_context.put(cls, instance)
+            magic_context.put(cls, instance)
         return instance
 
     @classmethod
-    def meta_from_key(cls, kind_sep: str = ":") -> BeforeValidator:
+    def meta_from_key(cls, kind_sep: str = ":", update_key: bool = False) -> BeforeValidator:
         """Validator for dict[str, NamedMagicModel] fields which uses the string key to determine a
         name and optionally type to use when validating the NamedMagicModel instance. This only affects
-        values which are themselves also dictionaries, before model validation.
+        values which are themselves also dictionaries, before model validation. If update_key is passed,
+        the validated dictionary uses the instance name as the key, dropping the type and separator if
+        those are present. A ValueError is raised if this is enabled and causes a key collision.
         """
 
         def validator(value: Any, info: ValidationInfo) -> Any:
             if isinstance(value, dict):
+                new_map = {} if update_key else value
                 for name, v in value.items():
                     if isinstance(v, dict):
                         kind = ""
                         if isinstance(name, str) and kind_sep and kind_sep in name:
                             kind, name = name.split(kind_sep, 1)
-                        if "name" not in v:
-                            v["name"] = name
+                        name = v.setdefault("name", name)
                         disc = cls.get_class_discriminator()
                         if kind and disc not in v:
                             v[disc] = kind
+                    if update_key:
+                        if name in new_map:
+                            raise ValueError(f"Key {name!r} already in validated map")
+                        new_map[name] = v
+
+                return new_map
             return value
 
         return BeforeValidator(validator)
