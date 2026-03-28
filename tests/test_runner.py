@@ -1,7 +1,7 @@
 import pytest
 
 from smagentic import Agent, Runner
-from smagentic.actions import PendingAction, StopAction
+from smagentic.actions import Action, PendingAction, StopAction
 from smagentic.task import InitialTaskStep
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState, UserState
 
@@ -120,7 +120,7 @@ async def test_runner_actions_iterator():
     pending_step = workflow.process_initial_step(initial)
     await runner.submit(pending_step)
 
-    seen: list = []
+    seen: list[Action] = []
     async for action in runner.actions():
         seen.append(action)
         if isinstance(action, (StopAction, PendingAction)):

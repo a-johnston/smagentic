@@ -7,8 +7,8 @@ from pydantic import Field, PrivateAttr
 
 from smagentic.actions import Action, NextAction, StopAction
 from smagentic.magic import MagicModel
-from smagentic.queue import MemoryStateQueue, PendingTaskStep, StateQueue
-from smagentic.task import InitialTaskStep
+from smagentic.queue import MemoryStateQueue, StateQueue
+from smagentic.task import InitialTaskStep, PendingTaskStep
 from smagentic.workflows import Workflow
 
 log = logging.getLogger(__name__)
@@ -105,7 +105,11 @@ class Runner(MagicModel):
                     future.set_result(action)
 
     async def actions(self) -> AsyncGenerator[Action]:
-        """Yield every action emitted by workers. Separate from the internal future-resolution loop."""
+        """Yield every action emitted by workers. Separate from the internal future-resolution loop.
+
+        Does not self-terminate — callers must break out of the loop when done.
+        After Runner.stop(), this generator will hang if iterated further.
+        """
         while True:
             yield await self._broadcast.get()
 
