@@ -4,7 +4,7 @@ from typing import Any
 from pydantic import Field
 
 from smagentic.magic import MagicModel
-from smagentic.task import FinalizedTaskStep, PendingTaskStep, TaskStatus
+from smagentic.task import FinalizedTaskStep, PendingTaskStep, TaskStatus, TaskStep
 
 
 @dataclass
@@ -15,8 +15,8 @@ class SubWorkflow:
     context: dict[str, Any] = field(default_factory=dict)
 
 
-class Action(MagicModel):
-    pass
+class Action(MagicModel, abstract=True):
+    task: TaskStep
 
 
 class NextAction(Action):

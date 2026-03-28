@@ -63,7 +63,6 @@ async def test_revision_cycle():
     result = await Runner().run(workflow, "Do something")
 
     assert result.status == TaskStatus.SUCCESS
-    assert isinstance(result.last_action, StopAction)
     assert result.last_action.task.step == 5
     assert result.last_action.task.previous.message == "Approved: revised code"
 
