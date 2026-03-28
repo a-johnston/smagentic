@@ -13,7 +13,7 @@ class TaskStatus(Enum):
     PENDING_INPUT = 3
 
 
-class TaskStep(MagicModel):
+class TaskStep(MagicModel, abstract=True):
     workflow_name: str
     state_name: str
     task_id: str = Field(default_factory=uuid_str)
