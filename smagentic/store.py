@@ -39,7 +39,7 @@ class TaskStore(MagicModel):
         for p in sorted(self._dir.glob("*.json"), key=lambda f: f.stat().st_mtime):
             try:
                 result.append(PendingAction.model_validate_json(p.read_text()))
-            except (ValueError, OSError):
+            except ValueError, OSError:
                 log.warning("Skipping unreadable pending task file %s", p)
         return result
 

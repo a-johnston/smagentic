@@ -1,4 +1,3 @@
-
 import time
 
 import pytest
@@ -24,7 +23,9 @@ def _make_app(tmp_path):
 def test_post_tasks_new_task(tmp_path):
     step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
     with TestClient(_make_app(tmp_path)) as client:
-        resp = client.post("/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"})
+        resp = client.post(
+            "/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"}
+        )
     assert resp.status_code == 201
     assert resp.json()["task_id"] == step.task_id
 
@@ -32,7 +33,9 @@ def test_post_tasks_new_task(tmp_path):
 def test_post_tasks_unknown_workflow(tmp_path):
     step = InitialTaskStep.create(workflow_name="nope", message="hello")
     with TestClient(_make_app(tmp_path)) as client:
-        resp = client.post("/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"})
+        resp = client.post(
+            "/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"}
+        )
     assert resp.status_code == 404
 
 
@@ -62,15 +65,21 @@ def test_create_app_duplicate_workflow_names_raises(tmp_path):
     """Two configs with the same workflow name must fail at startup."""
     cfg_a = tmp_path / "a.yaml"
     cfg_b = tmp_path / "b.yaml"
-    cfg_a.write_text("workflows:\n  state_machine:wf:\n    initial_state: done\n    states:\n      done:\n        type: terminal\n")
-    cfg_b.write_text("workflows:\n  state_machine:wf:\n    initial_state: done\n    states:\n      done:\n        type: terminal\n")
+    cfg_a.write_text(
+        "workflows:\n  state_machine:wf:\n    initial_state: done\n    states:\n      done:\n        type: terminal\n"
+    )
+    cfg_b.write_text(
+        "workflows:\n  state_machine:wf:\n    initial_state: done\n    states:\n      done:\n        type: terminal\n"
+    )
     with pytest.raises(ValueError, match="Duplicate workflow name"):
         create_app([cfg_a, cfg_b])
 
 
 def test_create_app_single_config(tmp_path):
     cfg = tmp_path / "cfg.yaml"
-    cfg.write_text("workflows:\n  state_machine:mywf:\n    initial_state: done\n    states:\n      done:\n        type: terminal\n")
+    cfg.write_text(
+        "workflows:\n  state_machine:mywf:\n    initial_state: done\n    states:\n      done:\n        type: terminal\n"
+    )
     app = create_app([cfg])
     assert app is not None
 
@@ -86,7 +95,9 @@ def test_get_tasks_after_submit(tmp_path):
     app = _make_app(tmp_path)
     with TestClient(app) as client:
         step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-        client.post("/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"})
+        client.post(
+            "/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"}
+        )
         resp = client.get("/tasks")
     assert resp.status_code == 200
     tasks = resp.json()
@@ -100,7 +111,9 @@ def test_get_task_by_id(tmp_path):
     app = _make_app(tmp_path)
     with TestClient(app) as client:
         step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-        client.post("/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"})
+        client.post(
+            "/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"}
+        )
         resp = client.get(f"/tasks/{step.task_id}")
     assert resp.status_code == 200
     data = resp.json()
@@ -122,7 +135,9 @@ def test_get_task_completed(tmp_path):
     app = _make_app(tmp_path)
     with TestClient(app) as client:
         step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-        client.post("/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"})
+        client.post(
+            "/tasks", content=step.model_dump_json(), headers={"content-type": "application/json"}
+        )
         # Poll until terminal (TerminalState resolves synchronously via the worker)
         data = {}
         for _ in range(20):

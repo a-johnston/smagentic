@@ -95,6 +95,7 @@ def create_app(config_paths: list[Path], store_dir: Path | None = None) -> FastA
     app = FastAPI(title="smagentic", lifespan=lifespan)
 
     from smagentic.server import routes  # noqa: PLC0415
+
     app.include_router(routes.router)
 
     return app

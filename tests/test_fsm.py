@@ -105,7 +105,9 @@ def test_smw_initial_action():
 async def test_smw_next_routes_agent_to_terminal():
     transition = make_transition_response("done", "finished")
     workflow = _make_smw_simple(MockProvider(responses=[transition]))
-    action = await workflow.process_step(workflow.process_initial_step(InitialTaskStep.create(workflow.name, "foo")))
+    action = await workflow.process_step(
+        workflow.process_initial_step(InitialTaskStep.create(workflow.name, "foo"))
+    )
     assert isinstance(action, NextAction)
     assert action.task.state_name == "done"
     assert action.task.previous.message == "finished"
@@ -126,7 +128,9 @@ async def test_smw_next_routes_to_pending_action_on_user_state():
             "done": TerminalState(),
         },
     )
-    action = await workflow.process_step(workflow.process_initial_step(InitialTaskStep.create(workflow.name, "foo")))
+    action = await workflow.process_step(
+        workflow.process_initial_step(InitialTaskStep.create(workflow.name, "foo"))
+    )
     assert isinstance(action, PendingAction)
     assert action.prompt == "What do you need?"
     assert action.transitions == ["work"]
@@ -148,7 +152,9 @@ async def test_smw_next_routes_method_state_success():
             "done": TerminalState(),
         },
     )
-    action = await workflow.process_step(workflow.process_initial_step(InitialTaskStep.create(workflow.name, "is it ok?")))
+    action = await workflow.process_step(
+        workflow.process_initial_step(InitialTaskStep.create(workflow.name, "is it ok?"))
+    )
     assert isinstance(action, NextAction)
     assert action.task.state_name == "done"
     assert action.task.previous.message == "ok"
@@ -169,7 +175,9 @@ async def test_smw_next_routes_method_state_error():
             "handle": TerminalState(),
         },
     )
-    action = await workflow.process_step(workflow.process_initial_step(InitialTaskStep.create(workflow.name, "is it ok?")))
+    action = await workflow.process_step(
+        workflow.process_initial_step(InitialTaskStep.create(workflow.name, "is it ok?"))
+    )
     assert isinstance(action, NextAction)
     assert action.task.state_name == "handle"
     assert action.task.previous.message == ""
