@@ -1,16 +1,9 @@
-from enum import Enum
 from typing import Any, Literal, Self
 
 from pydantic import Field
 
 from smagentic.magic import MagicModel
 from smagentic.util import format_exc, uuid_str
-
-
-class TaskStatus(Enum):
-    SUCCESS = 1
-    ERROR = 2
-    PENDING_INPUT = 3
 
 
 class TaskStep(MagicModel, abstract=True):

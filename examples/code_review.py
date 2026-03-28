@@ -14,7 +14,6 @@ from smagentic import (
     StopAction,
 )
 from smagentic.providers import AnthropicProvider
-from smagentic.task import TaskStatus
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
 
 IMPLEMENTER_PROMPT = """\
@@ -68,25 +67,20 @@ async def main(task_message: str) -> None:
     print(f"Task: {task_message}\n")
 
     result = await Runner().run(workflow, task_message)
-    if isinstance(result.last_action, StopAction):
-        step = result.last_action.task
-        match result.status:
-            case TaskStatus.SUCCESS:
-                print("=" * 60)
-                print(f"Completed in {step.step} steps")
-                print("=" * 60)
-                print(step.previous.message)
-            case TaskStatus.ERROR:
-                print(
-                    f"Failed: message={step.message!r} exception={step.exception!r}",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-            case _:
-                print(f"Unexpected result status: {result.status}", file=sys.stderr)
-                sys.exit(1)
+    if isinstance(result, StopAction):
+        step = result.task
+        if step.exception:
+            print(
+                f"Failed: message={step.message!r} exception={step.exception!r}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print("=" * 60)
+        print(f"Completed in {step.step} steps")
+        print("=" * 60)
+        print(step.previous.message)
     else:
-        print(f"Unexpected last action {result.last_action}")
+        print(f"Unexpected action: {result}", file=sys.stderr)
         sys.exit(1)
 
 
