@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Self
+from typing import Any, Self
 
 from pydantic import Field, PrivateAttr
 
@@ -9,9 +9,6 @@ from smagentic.magic import MagicModel
 from smagentic.queue import MemoryStateQueue, StateQueue
 from smagentic.task import InitialTaskStep, PendingTaskStep
 from smagentic.workflows import Workflow
-
-if TYPE_CHECKING:
-    pass
 
 log = logging.getLogger(__name__)
 
