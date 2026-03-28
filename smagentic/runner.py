@@ -95,7 +95,6 @@ class Runner(MagicModel):
         if self._collector_task:
             self._collector_task.cancel()
         self._worker_tasks.clear()
-        self._started = False
 
     async def _collect_results(self) -> None:
         while True:

@@ -67,7 +67,7 @@ async def main(task_message: str) -> None:
     print(f"Task: {task_message}\n")
 
     result = await Runner().run(workflow, task_message)
-    step = result.final_step
+    step = result.last_action.task
     match result.status:
         case TaskStatus.SUCCESS:
             print("=" * 60)
