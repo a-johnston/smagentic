@@ -1,8 +1,10 @@
+import tempfile
+
 import pytest
 
 from smagentic import Agent, Runner, TaskStatus
 from smagentic.actions import StopAction  # new import location
-from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
+from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState, UserState
 
 from .helpers import MockProvider, make_transition_response
 
@@ -80,3 +82,53 @@ async def test_result_carries_stop_action():
     result = await Runner().run(workflow, "go")
     assert isinstance(result.last_action, StopAction)
     assert result.last_action.task.message == ""
+
+
+def test_task_store_roundtrip():
+    from smagentic.actions import PendingAction
+    from smagentic.store import TaskStore
+    from smagentic.task import PendingTaskStep
+    step = PendingTaskStep(workflow_name="wf", state_name="ask")
+    action = PendingAction(task=step, prompt="What next?", transitions=["a", "b"])
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(directory=d)
+        store.save(action)
+        loaded = store.load(step.task_id)
+    assert loaded.task.task_id == step.task_id
+    assert loaded.task.workflow_name == "wf"
+    assert loaded.prompt == "What next?"
+    assert loaded.transitions == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_pending_action_stored_and_result_emitted():
+    from smagentic.actions import PendingAction
+    from smagentic.store import TaskStore
+    from smagentic.task import InitialTaskStep
+    from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
+    provider = MockProvider(responses=[make_transition_response("ask_user", "first output")])
+    agent = Agent(name="agent", provider=provider, system_prompt="")
+    workflow = StateMachineWorkflow(
+        name="test_pending",
+        initial_state="work",
+        states={
+            "work": AgentState(agent=agent, transitions=["ask_user"], state_prompt=""),
+            "ask_user": UserState(prompt="What do you want?", transitions=["done"]),
+            "done": TerminalState(),
+        },
+    )
+    with tempfile.TemporaryDirectory() as d:
+        store = TaskStore(directory=d)
+        runner = Runner()
+        runner.start(workflow, store=store)
+        initial = InitialTaskStep.create(workflow_name=workflow.name, message="start")
+        pending_step = workflow.process_initial_step(initial)
+        future = await runner.submit(pending_step)
+        result = await future
+        await runner.stop()
+
+        assert result.status == TaskStatus.PENDING_INPUT
+        assert isinstance(result.last_action, PendingAction)
+        assert result.last_action.prompt == "What do you want?"
+        assert result.last_action.transitions == ["done"]
+        assert store.exists(result.task_id)

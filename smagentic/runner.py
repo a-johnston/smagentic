@@ -6,8 +6,9 @@ from pydantic import Field, PrivateAttr
 
 from smagentic.actions import NextAction, PendingAction, StopAction, TaskResult
 from smagentic.magic import MagicModel
-from smagentic.queue import MemoryStateQueue, StateQueue
-from smagentic.task import InitialTaskStep, PendingTaskStep
+from smagentic.queue import MemoryStateQueue, PendingTaskStep, StateQueue
+from smagentic.store import TaskStore
+from smagentic.task import InitialTaskStep
 from smagentic.workflows import Workflow
 
 log = logging.getLogger(__name__)
@@ -15,11 +16,16 @@ log = logging.getLogger(__name__)
 
 class Worker:
     def __init__(
-        self, workflows: dict[str, Workflow], queue: StateQueue, results: asyncio.Queue[TaskResult]
+        self,
+        workflows: dict[str, Workflow],
+        queue: StateQueue,
+        results: asyncio.Queue[TaskResult],
+        store: TaskStore,
     ):
         self.workflows = workflows
         self.queue = queue
         self.results = results
+        self.store = store
 
     async def run(self) -> None:
         while True:
@@ -48,7 +54,8 @@ class Worker:
             await self.queue.put(action.task)
         elif isinstance(action, PendingAction):
             log.info("[%s] paused at state '%s'", task.short_id(), task.state_name)
-            # TODO: Write to pending store — wired in Task 3
+            self.store.save(action)
+            await self.results.put(action.into_result())
         elif isinstance(action, StopAction):
             log.info("[%s] task complete (%d steps)", task.short_id(), task.step)
             await self.results.put(action.into_result())
@@ -73,7 +80,13 @@ class Runner(MagicModel):
     def started(self) -> bool:
         return len(self._worker_tasks) > 0
 
-    def start(self, *workflows: Workflow) -> Self:
+    def start(
+        self,
+        *workflows: Workflow,
+        store: TaskStore | None = None,
+        collect_results: bool = True,
+    ) -> Self:
+        _store = store or TaskStore()
         workflow_map = {workflow.name: workflow for workflow in workflows}
         if self.started:
             return self
@@ -82,9 +95,11 @@ class Runner(MagicModel):
                 workflows=workflow_map,
                 queue=self.queue,
                 results=self._results,
+                store=_store,
             )
             self._worker_tasks.append(asyncio.create_task(worker.run()))
-        self._collector_task = asyncio.create_task(self._collect_results())
+        if collect_results:
+            self._collector_task = asyncio.create_task(self._collect_results())
         return self
 
     async def stop(self) -> None:
@@ -101,10 +116,7 @@ class Runner(MagicModel):
             if future is not None and not future.done():
                 future.set_result(result)
 
-    async def submit(
-        self,
-        task: PendingTaskStep,
-    ) -> asyncio.Future[TaskResult]:
+    async def submit(self, task: PendingTaskStep) -> asyncio.Future[TaskResult]:
         if not self.started:
             raise ValueError("Runner not started")
         future: asyncio.Future[TaskResult] = asyncio.get_running_loop().create_future()
@@ -116,7 +128,9 @@ class Runner(MagicModel):
         self, workflow: Workflow, message: str, context: dict[str, Any] | None = None
     ) -> TaskResult:
         async with self.start(workflow):
-            initial = InitialTaskStep.create(workflow_name=workflow.name, message=message, context=context)
+            initial = InitialTaskStep.create(
+                workflow_name=workflow.name, message=message, context=context
+            )
             task = workflow.process_initial_step(initial)
             future = await self.submit(task)
             return await future

@@ -1,7 +1,5 @@
 import contextlib
-import json
 import os
-from dataclasses import asdict
 from pathlib import Path
 
 from smagentic.actions import PendingAction
@@ -26,19 +24,19 @@ class TaskStore(MagicModel):
 
     def save(self, pending: PendingAction) -> None:
         path = self._dir / f"{pending.task.task_id}.json"
-        path.write_text(json.dumps(asdict(pending), indent=2))
+        path.write_text(pending.model_dump_json(indent=2))
 
     def load(self, task_id: str) -> PendingAction:
         path = self._dir / f"{task_id}.json"
         if not path.exists():
             raise KeyError(f"No pending task '{task_id}'")
-        return PendingAction(**json.loads(path.read_text()))
+        return PendingAction.model_validate_json(path.read_text())
 
     def list_pending(self) -> list[PendingAction]:
         result = []
         for p in sorted(self._dir.glob("*.json"), key=lambda f: f.stat().st_mtime):
             with contextlib.suppress(Exception):
-                result.append(PendingAction(**json.loads(p.read_text())))
+                result.append(PendingAction.model_validate_json(p.read_text()))
         return result
 
     def delete(self, task_id: str) -> None:
