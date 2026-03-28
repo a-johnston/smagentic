@@ -6,7 +6,8 @@ from pydantic import Field, PrivateAttr
 
 from smagentic.actions import NextAction, PendingAction, StopAction, TaskResult
 from smagentic.magic import MagicModel
-from smagentic.queue import MemoryStateQueue, PendingTaskStep, StateQueue
+from smagentic.queue import MemoryStateQueue, StateQueue
+from smagentic.task import InitialTaskStep, PendingTaskStep
 from smagentic.workflows import Workflow
 
 if TYPE_CHECKING:
@@ -118,6 +119,7 @@ class Runner(MagicModel):
         self, workflow: Workflow, message: str, context: dict[str, Any] | None = None
     ) -> TaskResult:
         async with self.start(workflow):
-            task = workflow.get_initial_step(message=message, context=context)
+            initial = InitialTaskStep.create(workflow_name=workflow.name, message=message, context=context)
+            task = workflow.process_initial_step(initial)
             future = await self.submit(task)
             return await future

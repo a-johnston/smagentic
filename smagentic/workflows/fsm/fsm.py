@@ -24,10 +24,8 @@ class StateMachineWorkflow(Workflow):
                     msg = f"State '{state_name}' has transition to unknown state '{target}'"
                     raise ValueError(msg)
 
-    def get_initial_step(
-        self, message: str, context: dict[str, Any] | None = None
-    ) -> PendingTaskStep:
-        return InitialTaskStep.create(self.name, message).next_task(self.initial_state)
+    def process_initial_step(self, step: InitialTaskStep) -> PendingTaskStep:
+        return step.next_task(self.initial_state)
 
     async def process_step(self, step: PendingTaskStep) -> Action:
         if step.workflow_name != self.name:
