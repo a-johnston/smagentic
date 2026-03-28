@@ -55,9 +55,28 @@ def process_initial_step(self, step: InitialTaskStep) -> PendingTaskStep
 
 ---
 
+## `TaskResult` Change
+
+`TaskResult.final_step: FinalizedTaskStep` is replaced by `TaskResult.last_action: Action`. This allows any terminal action — including `PendingAction` — to be conveyed through the results queue without lossy conversion.
+
+`into_result()` moves from `FinalizedTaskStep` to the `Action` subclasses:
+
+- `StopAction.into_result()` — status `SUCCESS` or `ERROR` based on `task.exception`
+- `PendingAction.into_result()` — status `PENDING_INPUT`
+
+`FinalizedTaskStep.into_result()` is removed. Call sites in the worker and `Runner.run()` are updated accordingly.
+
+The `GET /tasks/{task_id}` response field previously named `result.final_step` becomes `result.last_action` (the serialized `Action`). Consumers that need the finalized step extract it from `last_action` when status is `success` or `error`.
+
+---
+
 ## `PendingAction` Handling
 
-When the worker receives a `PendingAction` from `workflow.process_step`, it saves the full `PendingAction` to the `TaskStore`. `PendingAction` already carries `task: PendingTaskStep`, `prompt: str`, and `transitions: list[str]`. The server's task registry is notified (see below) and marks the task as `pending_input`.
+When the worker receives a `PendingAction` from `workflow.process_step`, it:
+1. Saves the full `PendingAction` to the `TaskStore`.
+2. Calls `action.into_result()` and puts the `TaskResult` (status `PENDING_INPUT`) into the `_results` queue.
+
+This keeps the result collection path uniform — the registry only needs to read from one queue.
 
 ---
 
@@ -68,11 +87,11 @@ The server maintains a `TaskRegistry` (an in-memory dict keyed by `task_id`). St
 | Status | Meaning |
 |---|---|
 | `running` | Step accepted and enqueued or actively processing |
-| `pending_input` | Task paused; full `PendingAction` stored in `TaskStore` |
+| `pending_input` | Task paused; full `PendingAction` in `last_action` of the stored `TaskResult` |
 | `success` | Task completed successfully; `TaskResult` available |
 | `error` | Task completed with an error; `TaskResult` available |
 
-**Result collection:** The registry runs a background asyncio loop reading from the runner's `_results` queue (which receives `TaskResult` for both `StopAction` and `PendingAction` outcomes). For `PendingAction` the worker also puts a sentinel into the results queue so the registry can update status without a separate notification channel.
+**Result collection:** The registry runs a background asyncio loop reading from the runner's `_results` queue. All terminal outcomes (`StopAction`, `PendingAction`) arrive as `TaskResult` objects through the same queue.
 
 Entries are created in the registry at `POST /tasks` time with status `running` and updated as outcomes arrive.
 
@@ -141,8 +160,8 @@ Get full task detail.
 }
 ```
 
-- `result` is the serialized `TaskResult` (includes `final_step`).
-- `pending_action` is the serialized `PendingAction` (includes `task: PendingTaskStep`, `prompt`, `transitions`). The `transitions` list tells the client which states are valid for `next_task()` when constructing the resume step.
+- `result` is the serialized `TaskResult` (includes `last_action: Action`). For `success`/`error`, `last_action` is a `StopAction` containing the final `FinalizedTaskStep`.
+- `pending_action` is the `PendingAction` extracted from `result.last_action` (includes `task: PendingTaskStep`, `prompt`, `transitions`). The `transitions` list tells the client which states are valid for `next_task()` when constructing the resume step.
 - For `running` status, `result` and `pending_action` are absent from the response object.
 
 **Response `404 Not Found`** — task ID not known to this server.
