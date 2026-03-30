@@ -6,9 +6,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import Response
 
-from smagentic.actions import Action, StopAction
+from smagentic.actions import Action, NextAction, StopAction
 from smagentic.server.app import create_app
 from smagentic.server.routes import SubmitTaskArgs
+from smagentic.store import SqliteTaskStore
 from smagentic.task import InitialTaskStep, PendingTaskStep, TaskStep
 
 HEADERS = {"content-type": "application/json"}
@@ -134,6 +135,30 @@ def test_get_task_completed(client: TestClient):
 
     assert action.task.state_name == "done"
     assert action.task.previous.message == "hello"
+    assert action.task.exception is None
+
+
+async def test_server_requeues_interrupted_tasks(tmp_path: Path):
+    """Tasks left as NextAction in the store are requeued and completed on restart."""
+    db_path = tmp_path / "tasks.db"
+    initial = InitialTaskStep.create(workflow_name="simplewf", message="hello")
+    pending = initial.next_task("done")
+    async with SqliteTaskStore(db_path) as store:
+        await store.update(NextAction(task=pending))
+
+    cfg = _write_tmp_config(tmp_path / "cfg.yaml")
+    app = create_app([cfg], db_path=db_path)
+    with TestClient(app) as client:
+        action: Action | None = None
+        for _ in range(20):
+            resp = client.get(f"/tasks/{pending.task_id}")
+            action = Action.model_validate(resp.json())
+            if isinstance(action, StopAction):
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("timed out waiting for requeued task to complete")
+    assert isinstance(action, StopAction)
     assert action.task.exception is None
 
 

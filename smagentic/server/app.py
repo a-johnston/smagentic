@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from smagentic.actions import NextAction
 from smagentic.config import Config
 from smagentic.runner import Runner
 from smagentic.server import routes
@@ -40,6 +41,9 @@ def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI
         store: TaskStore = SqliteTaskStore(db_path) if db_path is not None else MemoryTaskStore()
         runner = Runner()
         async with store, runner.start(*workflows.values()):
+            for action in await store.list_all():
+                if isinstance(action, NextAction):
+                    await runner.queue.put(action.task)
             collector = asyncio.create_task(_collect_results(runner, store))
             AppState(runner=runner, store=store, workflows=workflows).set_for_app(app)
             yield
