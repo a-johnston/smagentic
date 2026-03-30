@@ -30,7 +30,8 @@ async def _run_migrations(conn: aiosqlite.Connection) -> None:
     )
     async with conn.execute("SELECT COUNT(*) FROM _schema_version") as cur:
         row = await cur.fetchone()
-        assert row is not None
+        if row is None:
+            raise RuntimeError("_schema_version table returned no rows")
         (count,) = row
     if count == 0:
         await conn.execute("INSERT INTO _schema_version (version) VALUES (0)")
@@ -38,7 +39,8 @@ async def _run_migrations(conn: aiosqlite.Connection) -> None:
 
     async with conn.execute("SELECT version FROM _schema_version") as cur:
         row = await cur.fetchone()
-        assert row is not None
+        if row is None:
+            raise RuntimeError("_schema_version table returned no version")
         (current,) = row
 
     for version, sql in _MIGRATIONS:
