@@ -1,0 +1,111 @@
+# smagentic/store_sqlite.py
+import json
+from pathlib import Path
+
+import aiosqlite
+
+from smagentic.actions import Action
+from smagentic.store import TaskStore
+
+# Each entry is (version, sql). Migrations are applied in order when version > current.
+# Add new entries here for future schema changes — never modify existing ones.
+_MIGRATIONS: list[tuple[int, str]] = [
+    (
+        1,
+        """
+        CREATE TABLE tasks (
+            task_id       TEXT PRIMARY KEY,
+            workflow_name TEXT NOT NULL,
+            status        TEXT NOT NULL,
+            action_json   TEXT NOT NULL
+        )
+        """,
+    ),
+]
+
+
+async def _run_migrations(conn: aiosqlite.Connection) -> None:
+    await conn.execute(
+        "CREATE TABLE IF NOT EXISTS _schema_version (version INTEGER NOT NULL DEFAULT 0)"
+    )
+    async with conn.execute("SELECT COUNT(*) FROM _schema_version") as cur:
+        row = await cur.fetchone()
+        assert row is not None
+        (count,) = row
+    if count == 0:
+        await conn.execute("INSERT INTO _schema_version (version) VALUES (0)")
+    await conn.commit()
+
+    async with conn.execute("SELECT version FROM _schema_version") as cur:
+        row = await cur.fetchone()
+        assert row is not None
+        (current,) = row
+
+    for version, sql in _MIGRATIONS:
+        if version > current:
+            await conn.execute(sql)
+            await conn.execute("UPDATE _schema_version SET version = ?", (version,))
+            await conn.commit()
+
+
+class SqliteTaskStore(TaskStore):
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        self._conn: aiosqlite.Connection | None = None
+
+    async def open(self) -> None:
+        self._conn = await aiosqlite.connect(self._db_path)
+        await _run_migrations(self._conn)
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+    def _conn_or_raise(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            raise RuntimeError("SqliteTaskStore is not open — call await store.open() first")
+        return self._conn
+
+    async def update(self, action: Action) -> None:
+        conn = self._conn_or_raise()
+        from smagentic.store import status_from_action
+
+        await conn.execute(
+            """
+            INSERT INTO tasks (task_id, workflow_name, status, action_json)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET
+                workflow_name = excluded.workflow_name,
+                status        = excluded.status,
+                action_json   = excluded.action_json
+            """,
+            (
+                action.task.task_id,
+                action.task.workflow_name,
+                status_from_action(action),
+                action.model_dump_json(),
+            ),
+        )
+        await conn.commit()
+
+    async def get(self, task_id: str) -> Action | None:
+        conn = self._conn_or_raise()
+        async with conn.execute(
+            "SELECT action_json FROM tasks WHERE task_id = ?", (task_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return Action.model_validate(json.loads(row[0]))
+
+    async def list_all(self) -> list[Action]:
+        conn = self._conn_or_raise()
+        async with conn.execute("SELECT action_json FROM tasks") as cur:
+            rows = await cur.fetchall()
+        return [Action.model_validate(json.loads(row[0])) for row in rows]
+
+    async def has(self, task_id: str) -> bool:
+        conn = self._conn_or_raise()
+        async with conn.execute("SELECT 1 FROM tasks WHERE task_id = ?", (task_id,)) as cur:
+            return await cur.fetchone() is not None
