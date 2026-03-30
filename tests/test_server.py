@@ -22,6 +22,12 @@ DEFAULT_CONF = (
 )
 
 
+@pytest.fixture
+def client(tmp_path):
+    with TestClient(_make_app(tmp_path)) as client:
+        yield client
+
+
 def _write_tmp_config(path: Path) -> Path:
     path.write_text(DEFAULT_CONF)
     return path
@@ -37,53 +43,48 @@ def _submit_task(client: TestClient, task: TaskStep, overwrite: bool = False) ->
     return client.post("/tasks", content=args.model_dump_json(), headers=HEADERS)
 
 
-def test_post_tasks_new_task(tmp_path: Path):
+def test_post_tasks_new_task(client: TestClient):
     step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-    with TestClient(_make_app(tmp_path)) as client:
-        resp = _submit_task(client, step)
+    resp = _submit_task(client, step)
     assert resp.status_code == 201
     assert resp.json()["task_id"] == step.task_id
 
 
-def test_post_tasks_unknown_workflow(tmp_path: Path):
+def test_post_tasks_unknown_workflow(client: TestClient):
     step = InitialTaskStep.create(workflow_name="nope", message="hello")
-    with TestClient(_make_app(tmp_path)) as client:
-        resp = _submit_task(client, step)
+    resp = _submit_task(client, step)
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Unknown workflow 'nope'"
 
 
-def test_post_tasks_duplicate_task_id(tmp_path: Path):
+def test_post_tasks_duplicate_task_id(client: TestClient):
     step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-    with TestClient(_make_app(tmp_path)) as client:
-        _submit_task(client, step)
-        resp = _submit_task(client, step)
+    _submit_task(client, step)
+    resp = _submit_task(client, step)
     assert resp.status_code == 409
     assert resp.json()["detail"] == f"Task {step.task_id!r} already exists"
 
 
-def test_post_tasks_overwrite_duplicate_task_id(tmp_path: Path):
+def test_post_tasks_overwrite_duplicate_task_id(client: TestClient):
     step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-    with TestClient(_make_app(tmp_path)) as client:
-        _submit_task(client, step)
-        resp = _submit_task(client, step, overwrite=True)
+    _submit_task(client, step)
+    resp = _submit_task(client, step, overwrite=True)
     assert resp.status_code == 201
     assert resp.json()["task_id"] == step.task_id
 
 
-def test_post_tasks_continue_previous_task(tmp_path: Path):
+def test_post_tasks_continue_previous_task(client: TestClient):
     first = PendingTaskStep(workflow_name="simplewf", state_name="done").finalize("final")
     next = first.next_task("done")
     assert first.task_id == next.task_id
 
-    with TestClient(_make_app(tmp_path)) as client:
-        resp = _submit_task(client, first)
-        assert resp.status_code == 201
-        assert resp.json()["task_id"] == first.task_id
+    resp = _submit_task(client, first)
+    assert resp.status_code == 201
+    assert resp.json()["task_id"] == first.task_id
 
-        resp = _submit_task(client, next)
-        assert resp.status_code == 201
-        assert resp.json()["task_id"] == next.task_id
+    resp = _submit_task(client, next)
+    assert resp.status_code == 201
+    assert resp.json()["task_id"] == next.task_id
 
 
 def test_create_app_duplicate_workflow_names_raises(tmp_path: Path):
@@ -93,19 +94,17 @@ def test_create_app_duplicate_workflow_names_raises(tmp_path: Path):
         create_app([cfg_a, cfg_b])
 
 
-def test_get_tasks_empty(tmp_path: Path):
-    with TestClient(_make_app(tmp_path)) as client:
-        resp = client.get("/tasks")
+def test_get_tasks_empty(client: TestClient):
+    resp = client.get("/tasks")
     assert resp.status_code == 200
     assert resp.json() == []
 
 
-def test_get_tasks_after_submit(tmp_path: Path):
-    with TestClient(_make_app(tmp_path)) as client:
-        step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-        assert _submit_task(client, step).status_code == 201
-        client.post("/tasks", content=step.model_dump_json(), headers=HEADERS)
-        resp = client.get("/tasks")
+def test_get_tasks_after_submit(client: TestClient):
+    step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
+    assert _submit_task(client, step).status_code == 201
+    client.post("/tasks", content=step.model_dump_json(), headers=HEADERS)
+    resp = client.get("/tasks")
     assert resp.status_code == 200
     tasks = resp.json()
     assert len(tasks) == 1
@@ -114,26 +113,25 @@ def test_get_tasks_after_submit(tmp_path: Path):
     assert tasks[0]["status"] in ("running", "success")
 
 
-def test_get_task_not_found(tmp_path: Path):
-    with TestClient(_make_app(tmp_path)) as client:
-        resp = client.get("/tasks/nonexistent-id")
+def test_get_task_not_found(client: TestClient):
+    resp = client.get("/tasks/nonexistent-id")
     assert resp.status_code == 404
 
 
-def test_get_task_completed(tmp_path: Path):
-    with TestClient(_make_app(tmp_path)) as client:
-        step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-        assert _submit_task(client, step).status_code == 201
-        # Poll until terminal (TerminalState resolves synchronously via the worker)
-        action: Action | None = None
-        for _ in range(20):
-            resp = client.get(f"/tasks/{step.task_id}")
-            action = Action.model_validate(resp.json())
-            if isinstance(action, StopAction):
-                break
-            time.sleep(0.05)
-        else:
-            pytest.fail("timed out waiting for task to complete")
+def test_get_task_completed(client: TestClient):
+    step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
+    assert _submit_task(client, step).status_code == 201
+    # Poll until terminal (TerminalState resolves synchronously via the worker)
+    action: Action | None = None
+    for _ in range(20):
+        resp = client.get(f"/tasks/{step.task_id}")
+        action = Action.model_validate(resp.json())
+        if isinstance(action, StopAction):
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("timed out waiting for task to complete")
+
     assert action.task.state_name == "done"
     assert action.task.previous.message == "hello"
     assert action.task.exception is None

@@ -9,9 +9,9 @@ from fastapi import FastAPI
 
 from smagentic.config import Config
 from smagentic.runner import Runner
+from smagentic.server import routes
 from smagentic.server.routes import AppState
-from smagentic.store import MemoryTaskStore, TaskStore
-from smagentic.store_sqlite import SqliteTaskStore
+from smagentic.store import MemoryTaskStore, SqliteTaskStore, TaskStore
 
 log = logging.getLogger(__name__)
 
@@ -31,9 +31,8 @@ def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI
     for config in configs:
         for workflow in config.workflows.values():
             if workflow.name in workflows:
-                raise ValueError(
-                    f"Duplicate workflow name {workflow.name!r} found across config files"
-                )
+                msg = f"Duplicate workflow name {workflow.name!r} found across config files"
+                raise ValueError(msg)
             workflows[workflow.name] = workflow
 
     @asynccontextmanager
@@ -47,9 +46,5 @@ def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI
             collector.cancel()
 
     app = FastAPI(title="smagentic", lifespan=lifespan)
-
-    from smagentic.server import routes  # noqa: PLC0415
-
     app.include_router(routes.router)
-
     return app

@@ -6,7 +6,7 @@ from typing import Any, Self
 import aiosqlite
 
 from smagentic.actions import Action
-from smagentic.store import TaskStore, status_from_action
+from smagentic.store.store import TaskStore, status_from_action
 
 # Each entry is (version, sql). Migrations are applied in order when version > current.
 # Add new entries here for future schema changes — never modify existing ones.

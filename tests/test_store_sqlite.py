@@ -1,8 +1,7 @@
-# tests/test_store_sqlite.py
 import pytest
 
 from smagentic.actions import NextAction, PendingAction, StopAction
-from smagentic.store_sqlite import SqliteTaskStore
+from smagentic.store import SqliteTaskStore
 from smagentic.task import InitialTaskStep, PendingTaskStep
 
 
