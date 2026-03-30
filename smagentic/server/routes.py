@@ -1,15 +1,36 @@
-from typing import cast
+from dataclasses import dataclass
+from typing import Annotated, cast
 
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from smagentic.actions import NextAction, PendingAction, StopAction
+from smagentic.magic import MagicModel
 from smagentic.runner import Runner
 from smagentic.store import TaskStore, status_from_action
-from smagentic.task import InitialTaskStep, PendingTaskStep, TaskStep
+from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep, TaskStep
 from smagentic.workflows import Workflow
 
 router = APIRouter()
+
+
+@dataclass
+class AppState:
+    runner: Runner
+    store: TaskStore
+    workflows: dict[str, Workflow]
+
+    def set_for_app(self, app: FastAPI) -> None:
+        app.state.app_state = self
+
+
+def _get_app_state(request: Request) -> AppState:
+    if (state := request.app.state.app_state) and isinstance(state, AppState):
+        return state
+    raise ValueError("state.app_state is not AppState")
+
+
+ConfiguredAppState = Annotated[AppState, Depends(_get_app_state)]
 
 
 class TaskSummary(BaseModel):
@@ -19,40 +40,54 @@ class TaskSummary(BaseModel):
     step: int
 
 
+class SubmitTaskArgs(MagicModel):
+    task: TaskStep
+    overwrite: bool = Field(default=False)
+
+
+def _continues_existing_task(existing: TaskStep, new: TaskStep) -> bool:
+    parent = new.maybe_previous
+    while parent:
+        if parent.step_id == existing.step_id:
+            return True
+        parent = parent.maybe_previous
+    return False
+
+
 @router.post("/tasks", status_code=201)
 async def submit_task(
-    step: TaskStep,
-    request: Request,
-    overwrite: bool = False,
+    args: SubmitTaskArgs,
+    state: ConfiguredAppState,
 ) -> dict[str, str]:
-    runner = cast(Runner, request.app.state.runner)
-    store = cast(TaskStore, request.app.state.store)
-    workflows = cast(dict[str, Workflow], request.app.state.workflows)
-
-    if step.workflow_name not in workflows:
-        raise HTTPException(status_code=404, detail=f"Unknown workflow {step.workflow_name!r}")
-
-    if isinstance(step, InitialTaskStep):
-        if store.has(step.task_id):
-            raise HTTPException(status_code=409, detail=f"Task {step.task_id!r} already exists")
-        workflow = workflows[step.workflow_name]
+    print(args)
+    task = args.task
+    if task.workflow_name not in state.workflows:
+        raise HTTPException(status_code=404, detail=f"Unknown workflow {task.workflow_name!r}")
+    if (
+        (existing := state.store.get(task.task_id))
+        and not _continues_existing_task(existing.task, task)
+        and not args.overwrite
+    ):
+        raise HTTPException(status_code=409, detail=f"Task {task.task_id!r} already exists")
+    if isinstance(task, InitialTaskStep):
+        workflow = state.workflows[task.workflow_name]
         try:
-            pending = workflow.process_initial_step(step)
+            task = workflow.process_initial_step(task)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        store.update(NextAction(task=pending))
-        await runner.queue.put(pending)
-    elif isinstance(step, PendingTaskStep):
-        if not store.has(step.task_id):
-            store.update(NextAction(task=step))
-        await runner.queue.put(step)
+    if isinstance(task, PendingTaskStep):
+        state.store.update(NextAction(task=task))
+        await state.runner.queue.put(task)
+    elif isinstance(task, FinalizedTaskStep):
+        state.store.update(StopAction(task=task))
+    else:
+        raise HTTPException(status_code=422, detail=f"Cannot handle step {task}")
 
-    return {"task_id": step.task_id}
+    return {"task_id": task.task_id}
 
 
 @router.get("/tasks")
-async def list_tasks(request: Request) -> list[TaskSummary]:
-    store: TaskStore = request.app.state.store
+async def list_tasks(state: ConfiguredAppState) -> list[TaskSummary]:
     return [
         TaskSummary(
             task_id=a.task.task_id,
@@ -60,14 +95,17 @@ async def list_tasks(request: Request) -> list[TaskSummary]:
             status=status_from_action(a),
             step=a.task.step,
         )
-        for a in store.list_all()
+        for a in state.store.list_all()
     ]
 
 
+# Type as union rather than base type to avoid type discriminator key from being omitted.
+AnyAction = NextAction | PendingAction | StopAction
+
+
 @router.get("/tasks/{task_id}")
-async def get_task(task_id: str, request: Request) -> NextAction | PendingAction | StopAction:
-    store = cast(TaskStore, request.app.state.store)
-    action = store.get(task_id)
+async def get_task(task_id: str, state: ConfiguredAppState) -> AnyAction:
+    action = state.store.get(task_id)
     if action is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
-    return cast(NextAction | PendingAction | StopAction, action)
+    return cast(AnyAction, action)

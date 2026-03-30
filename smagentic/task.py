@@ -26,7 +26,7 @@ class TaskStep(MagicModel, abstract=True):
 
 class PendingTaskStep(TaskStep):
     def get_context(self) -> dict[str, Any]:
-        return self.previous.context
+        return self.maybe_previous.context if self.maybe_previous else {}
 
     def finalize(
         self,

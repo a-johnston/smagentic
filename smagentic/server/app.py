@@ -9,6 +9,7 @@ from fastapi import FastAPI
 
 from smagentic.config import Config
 from smagentic.runner import Runner
+from smagentic.server.routes import AppState
 from smagentic.store import MemoryTaskStore
 
 log = logging.getLogger(__name__)
@@ -40,9 +41,7 @@ def create_app(config_paths: list[Path]) -> FastAPI:
         runner = Runner()
         runner.start(*workflows.values())
         collector = asyncio.create_task(_collect_results(runner, store))
-        app.state.runner = runner
-        app.state.store = store
-        app.state.workflows = workflows
+        AppState(runner=runner, store=store, workflows=workflows).set_for_app(app)
         yield
         collector.cancel()
         await runner.stop()
