@@ -1,11 +1,11 @@
 import asyncio
 import logging
 from collections.abc import AsyncGenerator
-from typing import Any, Self
+from typing import Any, Self, overload
 
 from pydantic import Field, PrivateAttr
 
-from smagentic.actions import Action, NextAction, StopAction
+from smagentic.actions import Action, AnyAction, NextAction, StopAction
 from smagentic.magic import MagicModel
 from smagentic.queue import MemoryStateQueue, StateQueue
 from smagentic.task import InitialTaskStep, PendingTaskStep
@@ -60,10 +60,8 @@ class Runner(MagicModel):
     _worker_tasks: list[asyncio.Task[None]] = PrivateAttr(default_factory=list)
     _pending: dict[str, asyncio.Future[Action]] = PrivateAttr(default_factory=dict)
     _results: asyncio.Queue[Action | None] = PrivateAttr(default_factory=asyncio.Queue)
-    _broadcast: asyncio.Queue[Action | None] = PrivateAttr(default_factory=asyncio.Queue)
     _listeners: list[asyncio.Queue[Action | None]] = PrivateAttr(default_factory=list)
     _collector_task: asyncio.Task[None] | None = PrivateAttr(default=None)
-    _fanout_task: asyncio.Task[None] | None = PrivateAttr(default=None)
 
     async def __aenter__(self) -> Runner:
         return self
@@ -87,7 +85,6 @@ class Runner(MagicModel):
             )
             self._worker_tasks.append(asyncio.create_task(worker.run()))
         self._collector_task = asyncio.create_task(self._collect_results())
-        self._fanout_task = asyncio.create_task(self._fanout())
         return self
 
     async def stop(self) -> None:
@@ -96,14 +93,14 @@ class Runner(MagicModel):
         await self._results.put(None)
         if self._collector_task:
             await self._collector_task
-        if self._fanout_task:
-            await self._fanout_task
+            self._collector_task = None
         self._worker_tasks.clear()
 
     async def _collect_results(self) -> None:
         while True:
             action = await self._results.get()
-            await self._broadcast.put(action)
+            for q in list(self._listeners):
+                await q.put(action)
             if action is None:
                 return
             if not isinstance(action, NextAction):
@@ -112,15 +109,18 @@ class Runner(MagicModel):
                 if future is not None and not future.done():
                     future.set_result(action)
 
-    async def _fanout(self) -> None:
-        while True:
-            item = await self._broadcast.get()
-            for q in list(self._listeners):
-                await q.put(item)
-            if item is None:
-                return
+    @overload
+    def actions(self) -> AsyncGenerator[AnyAction]: ...
 
-    def actions(self) -> AsyncGenerator[Action]:
+    @overload
+    def actions[T: Action](self, cls: type[T]) -> AsyncGenerator[T]: ...
+
+    @overload
+    def actions[U: Action, V: Action](
+        self, cls: tuple[type[U], type[V]]
+    ) -> AsyncGenerator[U | V]: ...
+
+    def actions(self, cls: Any = Action) -> AsyncGenerator[Any]:
         """Yield every action emitted by workers.
 
         Multiple callers may call actions() concurrently — each receives its own independent stream.
@@ -135,7 +135,8 @@ class Runner(MagicModel):
                     item = await q.get()
                     if item is None:
                         return
-                    yield item
+                    if isinstance(item, cls):
+                        yield item
             finally:
                 self._listeners.remove(q)
 

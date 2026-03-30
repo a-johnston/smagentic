@@ -1,7 +1,7 @@
 import pytest
 
 from smagentic import Agent, Runner
-from smagentic.actions import Action, PendingAction, StopAction
+from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.task import InitialTaskStep
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState, UserState
 
@@ -114,17 +114,26 @@ async def test_runner_actions_iterator():
             "done": TerminalState(),
         },
     )
-    runner = Runner()
-    runner.start(workflow)
     initial = InitialTaskStep.create(workflow_name=workflow.name, message="go")
     pending_step = workflow.process_initial_step(initial)
-    await runner.submit(pending_step)
 
-    seen: list[Action] = []
-    async for action in runner.actions():
-        seen.append(action)
-        if isinstance(action, (StopAction, PendingAction)):
-            break
+    async with Runner().start(workflow) as runner:
+        listener_a = runner.actions(StopAction)
+        listener_b = runner.actions()
+        listener_c = runner.actions((NextAction, StopAction))
+        future = await runner.submit(pending_step)
+        last_action = await future
 
-    await runner.stop()
-    assert any(isinstance(a, StopAction) for a in seen)
+    seen_a = [action async for action in listener_a]
+    seen_b = [action async for action in listener_b]
+    seen_c = [action async for action in listener_c]
+
+    assert len(seen_a) == 1
+    assert isinstance(seen_a[0], StopAction)
+    assert seen_a[0] == last_action
+
+    assert {type(action) for action in seen_b} == {NextAction, StopAction}
+    assert len(seen_b) == 2
+
+    assert {type(action) for action in seen_c} == {NextAction, StopAction}
+    assert len(seen_c) == 2

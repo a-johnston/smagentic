@@ -18,3 +18,6 @@ class PendingAction(Action):
 
 class StopAction(Action):
     task: FinalizedTaskStep
+
+
+AnyAction = NextAction | PendingAction | StopAction

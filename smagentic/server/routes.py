@@ -4,7 +4,7 @@ from typing import Annotated, cast
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from smagentic.actions import NextAction, PendingAction, StopAction
+from smagentic.actions import AnyAction, NextAction, StopAction
 from smagentic.magic import MagicModel
 from smagentic.runner import Runner
 from smagentic.store import TaskStore, status_from_action
@@ -98,12 +98,9 @@ async def list_tasks(state: ConfiguredAppState) -> list[TaskSummary]:
     ]
 
 
-# Type as union rather than base type to avoid type discriminator key from being omitted.
-AnyAction = NextAction | PendingAction | StopAction
-
-
 @router.get("/tasks/{task_id}")
 async def get_task(task_id: str, state: ConfiguredAppState) -> AnyAction:
+    # Return type as union rather than base type to avoid type discriminator key from being omitted.
     action = await state.store.get(task_id)
     if action is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
