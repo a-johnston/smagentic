@@ -10,15 +10,15 @@ from fastapi import FastAPI
 from smagentic.config import Config
 from smagentic.runner import Runner
 from smagentic.server.routes import AppState
-from smagentic.store import MemoryTaskStore
+from smagentic.store import MemoryTaskStore, TaskStore
 
 log = logging.getLogger(__name__)
 
 
-async def _collect_results(runner: Runner, store: MemoryTaskStore) -> None:
+async def _collect_results(runner: Runner, store: TaskStore) -> None:
     async for action in runner.actions():
         try:
-            store.update(action)
+            await store.update(action)
         except Exception:
             log.exception("Error updating store for task %s", action.task.task_id)
 

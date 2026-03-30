@@ -16,19 +16,19 @@ def status_from_action(action: Action) -> str:
 
 class TaskStore(MagicModel, abstract=True):
     @abstractmethod
-    def update(self, action: Action) -> None:
+    async def update(self, action: Action) -> None:
         """Save or overwrite the last known action. task_id extracted from action.task."""
 
     @abstractmethod
-    def get(self, task_id: str) -> Action | None:
+    async def get(self, task_id: str) -> Action | None:
         """Return the last known action for task_id, or None if not tracked."""
 
     @abstractmethod
-    def list_all(self) -> list[Action]:
+    async def list_all(self) -> list[Action]:
         """Return the last known action for every tracked task."""
 
     @abstractmethod
-    def has(self, task_id: str) -> bool:
+    async def has(self, task_id: str) -> bool:
         """Return True if task_id is tracked."""
 
 
@@ -36,14 +36,14 @@ class MemoryTaskStore(TaskStore):
     def __init__(self) -> None:
         self._store: dict[str, Action] = {}
 
-    def update(self, action: Action) -> None:
+    async def update(self, action: Action) -> None:
         self._store[action.task.task_id] = action
 
-    def get(self, task_id: str) -> Action | None:
+    async def get(self, task_id: str) -> Action | None:
         return self._store.get(task_id)
 
-    def list_all(self) -> list[Action]:
+    async def list_all(self) -> list[Action]:
         return list(self._store.values())
 
-    def has(self, task_id: str) -> bool:
+    async def has(self, task_id: str) -> bool:
         return task_id in self._store

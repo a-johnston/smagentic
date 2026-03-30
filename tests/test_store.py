@@ -7,43 +7,43 @@ def _pending(workflow_name: str = "wf") -> PendingTaskStep:
     return InitialTaskStep.create(workflow_name=workflow_name, message="start").next_task("s")
 
 
-def test_memory_store_update_and_get():
+async def test_memory_store_update_and_get():
     store = MemoryTaskStore()
     step = _pending()
     action = NextAction(task=step)
-    store.update(action)
-    assert store.get(step.task_id) is action
+    await store.update(action)
+    assert await store.get(step.task_id) is action
 
 
-def test_memory_store_update_overwrites():
+async def test_memory_store_update_overwrites():
     store = MemoryTaskStore()
     step = _pending()
     a1 = NextAction(task=step)
-    store.update(a1)
+    await store.update(a1)
     a2 = PendingAction(task=step, prompt="p", transitions=["done"])
-    store.update(a2)
-    assert store.get(step.task_id) is a2
+    await store.update(a2)
+    assert await store.get(step.task_id) is a2
 
 
-def test_memory_store_get_unknown_returns_none():
+async def test_memory_store_get_unknown_returns_none():
     store = MemoryTaskStore()
-    assert store.get("no-such-id") is None
+    assert await store.get("no-such-id") is None
 
 
-def test_memory_store_has():
+async def test_memory_store_has():
     store = MemoryTaskStore()
     step = _pending()
-    assert not store.has(step.task_id)
-    store.update(NextAction(task=step))
-    assert store.has(step.task_id)
+    assert not await store.has(step.task_id)
+    await store.update(NextAction(task=step))
+    assert await store.has(step.task_id)
 
 
-def test_memory_store_list_all():
+async def test_memory_store_list_all():
     store = MemoryTaskStore()
     s1, s2 = _pending(), _pending()
-    store.update(NextAction(task=s1))
-    store.update(NextAction(task=s2))
-    ids = {a.task.task_id for a in store.list_all()}
+    await store.update(NextAction(task=s1))
+    await store.update(NextAction(task=s2))
+    ids = {a.task.task_id for a in await store.list_all()}
     assert ids == {s1.task_id, s2.task_id}
 
 

@@ -64,7 +64,7 @@ async def submit_task(
     if task.workflow_name not in state.workflows:
         raise HTTPException(status_code=404, detail=f"Unknown workflow {task.workflow_name!r}")
     if (
-        (existing := state.store.get(task.task_id))
+        (existing := await state.store.get(task.task_id))
         and not _continues_existing_task(existing.task, task)
         and not args.overwrite
     ):
@@ -76,10 +76,10 @@ async def submit_task(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     if isinstance(task, PendingTaskStep):
-        state.store.update(NextAction(task=task))
+        await state.store.update(NextAction(task=task))
         await state.runner.queue.put(task)
     elif isinstance(task, FinalizedTaskStep):
-        state.store.update(StopAction(task=task))
+        await state.store.update(StopAction(task=task))
     else:
         raise HTTPException(status_code=422, detail=f"Cannot handle step {task}")
 
@@ -95,7 +95,7 @@ async def list_tasks(state: ConfiguredAppState) -> list[TaskSummary]:
             status=status_from_action(a),
             step=a.task.step,
         )
-        for a in state.store.list_all()
+        for a in await state.store.list_all()
     ]
 
 
@@ -105,7 +105,7 @@ AnyAction = NextAction | PendingAction | StopAction
 
 @router.get("/tasks/{task_id}")
 async def get_task(task_id: str, state: ConfiguredAppState) -> AnyAction:
-    action = state.store.get(task_id)
+    action = await state.store.get(task_id)
     if action is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
     return cast(AnyAction, action)
