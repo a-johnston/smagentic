@@ -19,7 +19,7 @@ class Worker:
         self,
         workflows: dict[str, Workflow],
         queue: StateQueue,
-        results: asyncio.Queue[Action],
+        results: asyncio.Queue[Action | None],
     ):
         self.workflows = workflows
         self.queue = queue
@@ -59,9 +59,11 @@ class Runner(MagicModel):
 
     _worker_tasks: list[asyncio.Task[None]] = PrivateAttr(default_factory=list)
     _pending: dict[str, asyncio.Future[Action]] = PrivateAttr(default_factory=dict)
-    _results: asyncio.Queue[Action] = PrivateAttr(default_factory=asyncio.Queue)
-    _broadcast: asyncio.Queue[Action] = PrivateAttr(default_factory=asyncio.Queue)
+    _results: asyncio.Queue[Action | None] = PrivateAttr(default_factory=asyncio.Queue)
+    _broadcast: asyncio.Queue[Action | None] = PrivateAttr(default_factory=asyncio.Queue)
+    _listeners: list[asyncio.Queue[Action | None]] = PrivateAttr(default_factory=list)
     _collector_task: asyncio.Task[None] | None = PrivateAttr(default=None)
+    _fanout_task: asyncio.Task[None] | None = PrivateAttr(default=None)
 
     async def __aenter__(self) -> Runner:
         return self
@@ -85,33 +87,59 @@ class Runner(MagicModel):
             )
             self._worker_tasks.append(asyncio.create_task(worker.run()))
         self._collector_task = asyncio.create_task(self._collect_results())
+        self._fanout_task = asyncio.create_task(self._fanout())
         return self
 
     async def stop(self) -> None:
         await self.queue.shutdown()
         await asyncio.gather(*self._worker_tasks, return_exceptions=True)
+        await self._results.put(None)
         if self._collector_task:
-            self._collector_task.cancel()
+            await self._collector_task
+        if self._fanout_task:
+            await self._fanout_task
         self._worker_tasks.clear()
 
     async def _collect_results(self) -> None:
         while True:
             action = await self._results.get()
             await self._broadcast.put(action)
+            if action is None:
+                return
             if not isinstance(action, NextAction):
                 task_id = action.task.task_id
                 future = self._pending.pop(task_id, None)
                 if future is not None and not future.done():
                     future.set_result(action)
 
-    async def actions(self) -> AsyncGenerator[Action]:
-        """Yield every action emitted by workers. Separate from the internal future-resolution loop.
-
-        Does not self-terminate — callers must break out of the loop when done.
-        After Runner.stop(), this generator will hang if iterated further.
-        """
+    async def _fanout(self) -> None:
         while True:
-            yield await self._broadcast.get()
+            item = await self._broadcast.get()
+            for q in list(self._listeners):
+                await q.put(item)
+            if item is None:
+                return
+
+    def actions(self) -> AsyncGenerator[Action]:
+        """Yield every action emitted by workers.
+
+        Multiple callers may call actions() concurrently — each receives its own independent stream.
+        The generator terminates automatically when the runner stops.
+        """
+        q: asyncio.Queue[Action | None] = asyncio.Queue()
+        self._listeners.append(q)
+
+        async def _gen() -> AsyncGenerator[Action]:
+            try:
+                while True:
+                    item = await q.get()
+                    if item is None:
+                        return
+                    yield item
+            finally:
+                self._listeners.remove(q)
+
+        return _gen()
 
     async def submit(self, task: PendingTaskStep) -> asyncio.Future[Action]:
         if not self.started:
