@@ -14,6 +14,7 @@ from smagentic.messages import (
 )
 from smagentic.providers import Provider
 from smagentic.tool import Tool
+from smagentic.toolbox import Toolbox, _make_toolbox_tools
 from smagentic.util import partition
 
 log = logging.getLogger(__name__)
@@ -24,17 +25,25 @@ class Agent(NamedMagicModel):
     system_prompt: str = Field(default="")
     role: str = Field(default="")
     tools: list[Tool] = Field(default_factory=list)
+    toolboxes: list[Toolbox] = Field(default_factory=list)
 
     _tool_map: dict[str, Tool] | None = None
 
     async def call(
         self, messages: list[Message], *extra_tools: Tool
     ) -> tuple[AssistantMessage, list[ToolResult]]:
-        """Run the agent and return its message along with any tool calls which returns to the executing workflow.
-        Normal tools are evaluated and the agent cycle runs until it either does not call tools or calls an exiting
-        tool."""
+        """Run the agent and return its message along with any tool calls which returns to the
+        executing workflow. Normal tools are evaluated and the agent cycle runs until it either
+        does not call tools or calls an exiting tool. The toolbox open set is initialised from
+        default_open flags and resets on each call() invocation."""
+        open_set: set[str] = {tb.name for tb in self.toolboxes if tb.default_open}
+
         while True:
-            all_tools = self.tools + list(extra_tools)
+            toolbox_tools = [t for tb in self.toolboxes if tb.name in open_set for t in tb.tools]
+            management_tools = (
+                _make_toolbox_tools(self.toolboxes, open_set) if self.toolboxes else []
+            )
+            all_tools = self.tools + list(extra_tools) + toolbox_tools + management_tools
             tool_map = {tool.name: tool for tool in all_tools}
             response = await self.provider.get_message(
                 system=self.system_prompt,

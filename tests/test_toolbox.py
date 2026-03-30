@@ -1,3 +1,8 @@
+from pydantic import Field, PrivateAttr
+
+from smagentic.agent import Agent
+from smagentic.messages import AssistantMessage, TextContent, ToolCall, UserMessage
+from smagentic.providers import Provider
 from smagentic.tool import Tool
 from smagentic.toolbox import Toolbox, _make_toolbox_tools
 
@@ -91,3 +96,132 @@ def test_open_toolboxes_docstring_lists_only_closed():
     assert "open_tb" not in open_tool.description
     assert "open_tb" in close_tool.description
     assert "closed_tb" not in close_tool.description
+
+
+async def test_close_toolboxes_no_matching_open():
+    tb = Toolbox(name="tb", description="")
+    open_set: set[str] = set()  # nothing is open
+    _, close_tool = _make_toolbox_tools([tb], open_set)
+    result = await close_tool(names=["tb"])
+    assert result == "No matching open toolboxes"
+
+
+# ---------------------------------------------------------------------------
+# Agent integration tests
+# ---------------------------------------------------------------------------
+
+
+class CapturingProvider(Provider):
+    name: str = Field(default="capturing")
+    model: str = Field(default="mock")
+    responses: list[AssistantMessage]
+    calls: list[list[str]] = Field(default_factory=list)
+    _index: int = PrivateAttr(default=0)
+
+    async def get_message(self, *, system, messages, tools) -> AssistantMessage:
+        self.calls.append([t.name for t in tools])
+        r = self.responses[self._index]
+        self._index += 1
+        return r
+
+
+async def test_agent_no_toolboxes_has_no_management_tools():
+    """Agent without toolboxes does not inject open/close tools."""
+    provider = CapturingProvider(responses=[AssistantMessage(content=[TextContent(text="hi")])])
+    agent = Agent(name="a", provider=provider)
+    await agent.call([UserMessage(message="go")])
+    assert "open_toolboxes" not in provider.calls[0]
+    assert "close_toolboxes" not in provider.calls[0]
+
+
+async def test_agent_toolbox_default_closed_hides_tools():
+    """Tool from a closed toolbox does not appear in the first LLM call."""
+
+    @Tool.from_function
+    def work() -> str:
+        return "done"
+
+    tb = Toolbox(name="tb", description="tools", tools=[work], default_open=False)
+    provider = CapturingProvider(responses=[AssistantMessage(content=[TextContent(text="hi")])])
+    agent = Agent(name="a", provider=provider, toolboxes=[tb])
+    await agent.call([UserMessage(message="go")])
+    assert "work" not in provider.calls[0]
+    assert "open_toolboxes" in provider.calls[0]
+
+
+async def test_agent_toolbox_default_open_exposes_tools():
+    """Tool from a default-open toolbox appears in the first LLM call."""
+
+    @Tool.from_function
+    def work() -> str:
+        return "done"
+
+    tb = Toolbox(name="tb", description="tools", tools=[work], default_open=True)
+    provider = CapturingProvider(responses=[AssistantMessage(content=[TextContent(text="hi")])])
+    agent = Agent(name="a", provider=provider, toolboxes=[tb])
+    await agent.call([UserMessage(message="go")])
+    assert "work" in provider.calls[0]
+
+
+async def test_agent_opens_toolbox_then_uses_tool():
+    """After LLM calls open_toolboxes, the toolbox's tools appear in the next LLM call."""
+
+    @Tool.from_function
+    def work() -> str:
+        return "done"
+
+    def _exit_work() -> str:
+        return "exit"
+
+    exit_work = Tool.from_function(_exit_work, name="exit_work", return_to_workflow=True)
+
+    tb = Toolbox(name="tb", description="tools", tools=[work, exit_work], default_open=False)
+    responses = [
+        # Turn 1: LLM opens the toolbox
+        AssistantMessage(
+            content=[ToolCall(id="t1", name="open_toolboxes", kwargs={"names": ["tb"]})]
+        ),
+        # Turn 2: LLM uses a tool from the now-open toolbox
+        AssistantMessage(content=[ToolCall(id="t2", name="exit_work", kwargs={})]),
+    ]
+    provider = CapturingProvider(responses=responses)
+    agent = Agent(name="a", provider=provider, toolboxes=[tb])
+    await agent.call([UserMessage(message="go")])
+
+    # Turn 1: management tools present, toolbox tools absent
+    assert "open_toolboxes" in provider.calls[0]
+    assert "work" not in provider.calls[0]
+    assert "exit_work" not in provider.calls[0]
+
+    # Turn 2: toolbox is open, its tools are now present
+    assert "work" in provider.calls[1]
+    assert "exit_work" in provider.calls[1]
+
+
+async def test_agent_open_set_resets_per_call():
+    """open_set starts fresh on each call() invocation — a previously opened toolbox is closed again."""
+
+    @Tool.from_function
+    def work() -> str:
+        return "done"
+
+    tb = Toolbox(name="tb", description="", tools=[work], default_open=False)
+    responses = [
+        # First call, turn 1: open the toolbox
+        AssistantMessage(
+            content=[ToolCall(id="t1", name="open_toolboxes", kwargs={"names": ["tb"]})]
+        ),
+        # First call, turn 2: no tool calls (exits loop)
+        AssistantMessage(content=[TextContent(text="ok")]),
+        # Second call, turn 1: open_set resets — work should not be present
+        AssistantMessage(content=[TextContent(text="ok2")]),
+    ]
+    provider = CapturingProvider(responses=responses)
+    agent = Agent(name="a", provider=provider, toolboxes=[tb])
+
+    await agent.call([UserMessage(message="first")])
+    await agent.call([UserMessage(message="second")])
+
+    # Third provider call (index 2) is the second call()'s first LLM turn
+    # open_set was reset, so "work" must not be visible
+    assert "work" not in provider.calls[2]
