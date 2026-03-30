@@ -5,7 +5,7 @@ from pathlib import Path
 import aiosqlite
 
 from smagentic.actions import Action
-from smagentic.store import TaskStore
+from smagentic.store import TaskStore, status_from_action
 
 # Each entry is (version, sql). Migrations are applied in order when version > current.
 # Add new entries here for future schema changes — never modify existing ones.
@@ -69,7 +69,6 @@ class SqliteTaskStore(TaskStore):
 
     async def update(self, action: Action) -> None:
         conn = self._conn_or_raise()
-        from smagentic.store import status_from_action
 
         await conn.execute(
             """
