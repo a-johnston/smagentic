@@ -23,7 +23,7 @@ async def _collect_results(runner: Runner, store: TaskStore) -> None:
             log.exception("Error updating store for task %s", action.task.task_id)
 
 
-def create_app(config_paths: list[Path]) -> FastAPI:
+def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI:
     configs = [Config.load(p) for p in config_paths]
 
     workflows: dict[str, Any] = {}
@@ -37,7 +37,15 @@ def create_app(config_paths: list[Path]) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        store = MemoryTaskStore()
+        sqlite_store = None
+        if db_path is not None:
+            from smagentic.store_sqlite import SqliteTaskStore  # noqa: PLC0415
+
+            sqlite_store = SqliteTaskStore(db_path)
+            await sqlite_store.open()
+            store: TaskStore = sqlite_store
+        else:
+            store = MemoryTaskStore()
         runner = Runner()
         runner.start(*workflows.values())
         collector = asyncio.create_task(_collect_results(runner, store))
@@ -45,6 +53,8 @@ def create_app(config_paths: list[Path]) -> FastAPI:
         yield
         collector.cancel()
         await runner.stop()
+        if sqlite_store is not None:
+            await sqlite_store.close()
 
     app = FastAPI(title="smagentic", lifespan=lifespan)
 

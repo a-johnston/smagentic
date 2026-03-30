@@ -137,3 +137,21 @@ def test_get_task_completed(tmp_path: Path):
     assert action.task.state_name == "done"
     assert action.task.previous.message == "hello"
     assert action.task.exception is None
+
+
+def test_get_tasks_with_sqlite_store(tmp_path: Path):
+    """Server wired with SqliteTaskStore persists tasks correctly."""
+    db_path = tmp_path / "tasks.db"
+    cfg = _write_tmp_config(tmp_path / "cfg.yaml")
+    app = create_app([cfg], db_path=db_path)
+
+    with TestClient(app) as client:
+        step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
+        assert _submit_task(client, step).status_code == 201
+        resp = client.get("/tasks")
+
+    assert resp.status_code == 200
+    tasks = resp.json()
+    assert len(tasks) == 1
+    assert tasks[0]["task_id"] == step.task_id
+    assert db_path.exists()
