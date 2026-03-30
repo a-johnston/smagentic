@@ -59,7 +59,6 @@ async def submit_task(
     args: SubmitTaskArgs,
     state: ConfiguredAppState,
 ) -> dict[str, str]:
-    print(args)
     task = args.task
     if task.workflow_name not in state.workflows:
         raise HTTPException(status_code=404, detail=f"Unknown workflow {task.workflow_name!r}")

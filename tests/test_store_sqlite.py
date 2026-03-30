@@ -12,10 +12,8 @@ def _pending(workflow_name: str = "wf") -> PendingTaskStep:
 
 @pytest.fixture
 async def store(tmp_path):
-    s = SqliteTaskStore(tmp_path / "test.db")
-    await s.open()
-    yield s
-    await s.close()
+    async with SqliteTaskStore(tmp_path / "test.db") as s:
+        yield s
 
 
 async def test_sqlite_store_update_and_get(store: SqliteTaskStore):
@@ -72,15 +70,11 @@ async def test_sqlite_store_stop_action_roundtrip(store: SqliteTaskStore):
 async def test_sqlite_store_migrations_idempotent(tmp_path):
     """Opening the same DB twice should not fail or duplicate schema."""
     db_path = tmp_path / "idempotent.db"
-    s1 = SqliteTaskStore(db_path)
-    await s1.open()
     step = _pending()
-    await s1.update(NextAction(task=step))
-    await s1.close()
+    async with SqliteTaskStore(db_path) as s1:
+        await s1.update(NextAction(task=step))
 
-    s2 = SqliteTaskStore(db_path)
-    await s2.open()
-    result = await s2.get(step.task_id)
+    async with SqliteTaskStore(db_path) as s2:
+        result = await s2.get(step.task_id)
     assert result is not None
     assert result.task.task_id == step.task_id
-    await s2.close()

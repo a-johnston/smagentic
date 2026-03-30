@@ -1,6 +1,7 @@
 # smagentic/store_sqlite.py
 import json
 from pathlib import Path
+from typing import Any, Self
 
 import aiosqlite
 
@@ -54,6 +55,13 @@ class SqliteTaskStore(TaskStore):
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._conn: aiosqlite.Connection | None = None
+
+    async def __aenter__(self) -> Self:
+        await self.open()
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        await self.close()
 
     async def open(self) -> None:
         self._conn = await aiosqlite.connect(self._db_path)

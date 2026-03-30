@@ -11,6 +11,7 @@ from smagentic.config import Config
 from smagentic.runner import Runner
 from smagentic.server.routes import AppState
 from smagentic.store import MemoryTaskStore, TaskStore
+from smagentic.store_sqlite import SqliteTaskStore
 
 log = logging.getLogger(__name__)
 
@@ -37,24 +38,13 @@ def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        sqlite_store = None
-        if db_path is not None:
-            from smagentic.store_sqlite import SqliteTaskStore  # noqa: PLC0415
-
-            sqlite_store = SqliteTaskStore(db_path)
-            await sqlite_store.open()
-            store: TaskStore = sqlite_store
-        else:
-            store = MemoryTaskStore()
+        store: TaskStore = SqliteTaskStore(db_path) if db_path is not None else MemoryTaskStore()
         runner = Runner()
-        runner.start(*workflows.values())
-        collector = asyncio.create_task(_collect_results(runner, store))
-        AppState(runner=runner, store=store, workflows=workflows).set_for_app(app)
-        yield
-        collector.cancel()
-        await runner.stop()
-        if sqlite_store is not None:
-            await sqlite_store.close()
+        async with store, runner.start(*workflows.values()):
+            collector = asyncio.create_task(_collect_results(runner, store))
+            AppState(runner=runner, store=store, workflows=workflows).set_for_app(app)
+            yield
+            collector.cancel()
 
     app = FastAPI(title="smagentic", lifespan=lifespan)
 
