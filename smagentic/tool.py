@@ -117,7 +117,7 @@ class Tool(NamedMagicModel):
 
 
 @overload
-def tool(f: ToolFn) -> Tool: ...
+def tool(f: ToolFn, name: str = "", return_to_workflow: bool = False) -> Tool: ...
 
 
 @overload
@@ -130,7 +130,7 @@ def tool(
     """Convenience wrapper for Tool.from_function which allows name and return_to_workflow to be
     passed through the decorator."""
     if f:
-        return Tool.from_function(f)
+        return Tool.from_function(f, name=name, return_to_workflow=return_to_workflow)
 
     def wrapper(ff: ToolFn) -> Tool:
         return Tool.from_function(ff, name=name, return_to_workflow=return_to_workflow)

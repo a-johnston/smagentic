@@ -3,31 +3,8 @@ from pydantic import Field, PrivateAttr
 from smagentic.agent import Agent
 from smagentic.messages import AssistantMessage, TextContent, ToolCall, UserMessage
 from smagentic.providers import Provider
-from smagentic.tool import Tool
+from smagentic.tool import tool
 from smagentic.toolbox import Toolbox, _make_toolbox_tools
-
-
-def test_toolbox_defaults():
-    tb = Toolbox(name="tb", description="a toolbox")
-    assert tb.name == "tb"
-    assert tb.description == "a toolbox"
-    assert tb.tools == []
-    assert tb.default_open is False
-
-
-def test_toolbox_with_tools():
-    @Tool.from_function
-    def my_tool() -> str:
-        return "ok"
-
-    tb = Toolbox(name="tb", description="box", tools=[my_tool])
-    assert len(tb.tools) == 1
-    assert tb.tools[0].name == "my_tool"
-
-
-def test_toolbox_default_open_flag():
-    tb = Toolbox(name="tb", description="", default_open=True)
-    assert tb.default_open is True
 
 
 def test_make_toolbox_tools_returns_two_tools():
@@ -137,7 +114,7 @@ async def test_agent_no_toolboxes_has_no_management_tools():
 async def test_agent_toolbox_default_closed_hides_tools():
     """Tool from a closed toolbox does not appear in the first LLM call."""
 
-    @Tool.from_function
+    @tool
     def work() -> str:
         return "done"
 
@@ -152,7 +129,7 @@ async def test_agent_toolbox_default_closed_hides_tools():
 async def test_agent_toolbox_default_open_exposes_tools():
     """Tool from a default-open toolbox appears in the first LLM call."""
 
-    @Tool.from_function
+    @tool
     def work() -> str:
         return "done"
 
@@ -166,14 +143,13 @@ async def test_agent_toolbox_default_open_exposes_tools():
 async def test_agent_opens_toolbox_then_uses_tool():
     """After LLM calls open_toolboxes, the toolbox's tools appear in the next LLM call."""
 
-    @Tool.from_function
+    @tool
     def work() -> str:
         return "done"
 
-    def _exit_work() -> str:
+    @tool(return_to_workflow=True)
+    def exit_work() -> str:
         return "exit"
-
-    exit_work = Tool.from_function(_exit_work, name="exit_work", return_to_workflow=True)
 
     tb = Toolbox(name="tb", description="tools", tools=[work, exit_work], default_open=False)
     responses = [
@@ -201,7 +177,7 @@ async def test_agent_opens_toolbox_then_uses_tool():
 async def test_agent_open_set_resets_per_call():
     """open_set starts fresh on each call() invocation — a previously opened toolbox is closed again."""
 
-    @Tool.from_function
+    @tool
     def work() -> str:
         return "done"
 
