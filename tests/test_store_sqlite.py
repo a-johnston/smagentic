@@ -20,9 +20,7 @@ async def test_sqlite_store_update_and_get(store: SqliteTaskStore):
     action = NextAction(task=step)
     await store.update(action)
     result = await store.get(step.task_id)
-    assert result is not None
-    assert result.task.task_id == step.task_id
-    assert isinstance(result, NextAction)
+    assert result == action
 
 
 async def test_sqlite_store_update_overwrites(store: SqliteTaskStore):
@@ -31,8 +29,7 @@ async def test_sqlite_store_update_overwrites(store: SqliteTaskStore):
     a2 = PendingAction(task=step, prompt="p", transitions=["done"])
     await store.update(a2)
     result = await store.get(step.task_id)
-    assert isinstance(result, PendingAction)
-    assert result.prompt == "p"
+    assert result == a2
 
 
 async def test_sqlite_store_get_unknown_returns_none(store: SqliteTaskStore):
@@ -47,33 +44,21 @@ async def test_sqlite_store_has(store: SqliteTaskStore):
 
 
 async def test_sqlite_store_list_all(store: SqliteTaskStore):
-    s1, s2 = _pending(), _pending()
+    s1, s2 = _pending(), _pending().finalize("done")
     await store.update(NextAction(task=s1))
-    await store.update(NextAction(task=s2))
+    await store.update(StopAction(task=s2))
     actions = await store.list_all()
     ids = {a.task.task_id for a in actions}
     assert ids == {s1.task_id, s2.task_id}
 
 
-async def test_sqlite_store_stop_action_roundtrip(store: SqliteTaskStore):
-    step = _pending()
-    finalized = step.finalize("done")
-    action = StopAction(task=finalized)
-    await store.update(action)
-    result = await store.get(step.task_id)
-    assert isinstance(result, StopAction)
-    assert result.task.message == "done"
-    assert result.task.previous.task_id == step.task_id
-
-
 async def test_sqlite_store_migrations_idempotent(tmp_path):
-    """Opening the same DB twice should not fail or duplicate schema."""
     db_path = tmp_path / "idempotent.db"
-    step = _pending()
+    step = _pending().finalize("done")
+    action = StopAction(task=step)
     async with SqliteTaskStore(db_path) as s1:
-        await s1.update(NextAction(task=step))
+        await s1.update(action)
 
     async with SqliteTaskStore(db_path) as s2:
         result = await s2.get(step.task_id)
-    assert result is not None
-    assert result.task.task_id == step.task_id
+    assert result == action
