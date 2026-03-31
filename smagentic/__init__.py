@@ -8,4 +8,5 @@ from smagentic.providers import Provider
 from smagentic.runner import Runner
 from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep, TaskStep
 from smagentic.tool import Tool
+from smagentic.toolbox import Toolbox
 from smagentic.workflows import Workflow

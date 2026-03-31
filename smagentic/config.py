@@ -8,6 +8,7 @@ from smagentic.agent import Agent
 from smagentic.magic import MagicModel
 from smagentic.providers import Provider
 from smagentic.tool import Tool
+from smagentic.toolbox import Toolbox
 from smagentic.util import load_file, merge
 from smagentic.workflows import Workflow
 
@@ -16,8 +17,9 @@ class Config(MagicModel):
     providers: Annotated[dict[str, Provider], Provider.meta_from_key()] = Field(
         default_factory=dict
     )
-    agents: Annotated[dict[str, Agent], Agent.meta_from_key()] = Field(default_factory=dict)
     tools: Annotated[dict[str, Tool], Tool.meta_from_key()] = Field(default_factory=dict)
+    toolboxes: Annotated[dict[str, Toolbox], Toolbox.meta_from_key()] = Field(default_factory=dict)
+    agents: Annotated[dict[str, Agent], Agent.meta_from_key()] = Field(default_factory=dict)
     workflows: Annotated[dict[str, Workflow], Workflow.meta_from_key(":")] = Field(
         default_factory=dict
     )

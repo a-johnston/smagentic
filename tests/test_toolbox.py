@@ -1,6 +1,7 @@
 from pydantic import Field, PrivateAttr
 
 from smagentic.agent import Agent
+from smagentic.config import Config
 from smagentic.messages import AssistantMessage, TextContent, ToolCall, UserMessage
 from smagentic.providers import Provider
 from smagentic.tool import tool
@@ -201,3 +202,42 @@ async def test_agent_open_set_resets_per_call():
     # Third provider call (index 2) is the second call()'s first LLM turn
     # open_set was reset, so "work" must not be visible
     assert "work" not in provider.calls[2]
+
+
+# ---------------------------------------------------------------------------
+# Config tests
+# ---------------------------------------------------------------------------
+
+
+def _noop_handler() -> str:
+    return ""
+
+
+def test_config_has_toolboxes_field():
+    config = Config.model_validate({"toolboxes": {"my_tb": {"description": "a toolbox"}}})
+    assert "my_tb" in config.toolboxes
+    assert config.toolboxes["my_tb"].description == "a toolbox"
+    assert config.toolboxes["my_tb"].default_open is False
+
+
+def test_config_toolbox_references_tool_by_name():
+    """Toolbox defined after tools in Config can reference a Tool by string name."""
+    config = Config.model_validate(
+        {
+            "tools": {
+                "my_tool": {
+                    "description": "a tool",
+                    "parameters": {"type": "object", "properties": {}},
+                    "handler": "tests.test_toolbox._noop_handler",
+                }
+            },
+            "toolboxes": {
+                "my_tb": {
+                    "description": "box",
+                    "tools": ["my_tool"],
+                }
+            },
+        }
+    )
+    assert len(config.toolboxes["my_tb"].tools) == 1
+    assert config.toolboxes["my_tb"].tools[0].name == "my_tool"
