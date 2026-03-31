@@ -1,6 +1,6 @@
 # ruff: noqa F401
 from smagentic.actions import StopAction, PendingAction, NextAction
-from smagentic.agent import Agent
+from smagentic.agent import Agent, CommonAgent
 from smagentic.config import Config
 from smagentic.context import TaskContext
 from smagentic.messages import Message

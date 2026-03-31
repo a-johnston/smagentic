@@ -64,10 +64,6 @@ def _parse_kv(value: str) -> tuple[str, str]:
     return (k, v)
 
 
-def _parse_context(items: list[tuple[str, str]]) -> dict[str, str]:
-    return dict(items)
-
-
 def _build_reply_steps(pending: PendingTaskStep, message: str, transition: str) -> PendingTaskStep:
     finalized = pending.finalize(message=message)
     return finalized.next_task(transition)
@@ -127,7 +123,7 @@ def handle_reply(args) -> None:
 
 
 def handle_run(args) -> None:
-    context = _parse_context(args.context or [])
+    context = dict(args.context or [])
     step = InitialTaskStep.create(
         workflow_name=args.workflow,
         message=args.message,

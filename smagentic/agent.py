@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 import logging
+from abc import abstractmethod
 
 from pydantic import Field
 
@@ -20,10 +21,19 @@ from smagentic.util import partition
 log = logging.getLogger(__name__)
 
 
-class Agent(NamedMagicModel):
-    provider: Provider
+class Agent(NamedMagicModel, abstract=True, default="common"):
     system_prompt: str = Field(default="")
     role: str = Field(default="")
+
+    @abstractmethod
+    async def call(
+        self, messages: list[Message], *extra_tools: Tool
+    ) -> tuple[AssistantMessage, list[ToolResult]]:
+        raise NotImplementedError
+
+
+class CommonAgent(Agent):
+    provider: Provider
     tools: list[Tool] = Field(default_factory=list)
     toolboxes: list[Toolbox] = Field(default_factory=list)
 

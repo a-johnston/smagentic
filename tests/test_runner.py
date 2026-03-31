@@ -1,6 +1,6 @@
 import pytest
 
-from smagentic import Agent, Runner
+from smagentic import CommonAgent, Runner
 from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.task import InitialTaskStep
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState, UserState
@@ -11,7 +11,7 @@ from .helpers import MockProvider, make_transition_response
 @pytest.mark.asyncio
 async def test_single_state_to_terminal():
     provider = MockProvider(responses=[make_transition_response("done", "Here is the output")])
-    agent = Agent(name="agent", provider=provider, system_prompt="be good")
+    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
     workflow = StateMachineWorkflow(
         name="test",
         initial_state="work",
@@ -43,8 +43,8 @@ async def test_revision_cycle():
             make_transition_response("done", "Approved: revised code", tool_id="t4"),
         ]
     )
-    impl_agent = Agent(name="impl", provider=impl_provider, system_prompt="be good")
-    review_agent = Agent(name="review", provider=review_provider, system_prompt="be bad")
+    impl_agent = CommonAgent(name="impl", provider=impl_provider, system_prompt="be good")
+    review_agent = CommonAgent(name="review", provider=review_provider, system_prompt="be bad")
     workflow = StateMachineWorkflow(
         name="review_cycle",
         initial_state="implement",
@@ -68,7 +68,7 @@ async def test_revision_cycle():
 @pytest.mark.asyncio
 async def test_run_returns_stop_action():
     provider = MockProvider(responses=[make_transition_response("done", "output")])
-    agent = Agent(name="agent", provider=provider, system_prompt="")
+    agent = CommonAgent(name="agent", provider=provider, system_prompt="")
     workflow = StateMachineWorkflow(
         name="test_shape",
         initial_state="work",
@@ -85,7 +85,7 @@ async def test_run_returns_stop_action():
 @pytest.mark.asyncio
 async def test_pending_action_result():
     provider = MockProvider(responses=[make_transition_response("ask_user", "first output")])
-    agent = Agent(name="agent", provider=provider, system_prompt="")
+    agent = CommonAgent(name="agent", provider=provider, system_prompt="")
     workflow = StateMachineWorkflow(
         name="test_pending",
         initial_state="work",
@@ -105,7 +105,7 @@ async def test_pending_action_result():
 async def test_runner_actions_iterator():
     """runner.actions() yields all actions including NextAction intermediates."""
     provider = MockProvider(responses=[make_transition_response("done", "out")])
-    agent = Agent(name="agent", provider=provider, system_prompt="")
+    agent = CommonAgent(name="agent", provider=provider, system_prompt="")
     workflow = StateMachineWorkflow(
         name="test_iter",
         initial_state="work",

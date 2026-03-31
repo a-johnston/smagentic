@@ -118,18 +118,6 @@ def test_parse_kv_no_equals_raises():
         _parse_kv("noequals")
 
 
-def test_parse_context_empty():
-    from smagentic.cli import _parse_context
-
-    assert _parse_context([]) == {}
-
-
-def test_parse_context_multiple():
-    from smagentic.cli import _parse_context
-
-    assert _parse_context([("a", "1"), ("b", "2")]) == {"a": "1", "b": "2"}
-
-
 def test_handle_run_posts_initial_task_step():
     from smagentic.cli import handle_run
 

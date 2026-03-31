@@ -1,4 +1,4 @@
-from smagentic.agent import Agent
+from smagentic.agent import CommonAgent
 from smagentic.messages import AssistantMessage, TextContent, ToolCall, UserMessage
 from smagentic.tool import Tool, tool
 from smagentic.toolbox import CommonToolbox, Toolbox, make_toolbox_tools
@@ -101,7 +101,7 @@ def _get_basic_toolbox(default_open: bool = False, *extra: Tool) -> Toolbox:
 
 async def test_agent_no_toolboxes_has_no_management_tools():
     provider = MockProvider(responses=[AssistantMessage(content=[TextContent(text="foo")])])
-    agent = Agent(name="a", provider=provider)
+    agent = CommonAgent(name="a", provider=provider)
     await agent.call(messages=[])
 
     assert "open_toolboxes" not in provider.tools_in_calls[0]
@@ -111,7 +111,7 @@ async def test_agent_no_toolboxes_has_no_management_tools():
 async def test_agent_toolbox_default_closed_hides_tools():
     toolbox = _get_basic_toolbox(default_open=False)
     provider = MockProvider(responses=[AssistantMessage(content=[TextContent(text="foo")])])
-    agent = Agent(name="a", provider=provider, toolboxes=[toolbox])
+    agent = CommonAgent(name="a", provider=provider, toolboxes=[toolbox])
     await agent.call(messages=[])
 
     assert "work" not in provider.tools_in_calls[0]
@@ -122,7 +122,7 @@ async def test_agent_toolbox_default_closed_hides_tools():
 async def test_agent_toolbox_default_open_exposes_tools():
     toolbox = _get_basic_toolbox(default_open=True)
     provider = MockProvider(responses=[AssistantMessage(content=[TextContent(text="foo")])])
-    agent = Agent(name="a", provider=provider, toolboxes=[toolbox])
+    agent = CommonAgent(name="a", provider=provider, toolboxes=[toolbox])
     await agent.call(messages=[])
 
     assert "work" in provider.tools_in_calls[0]
@@ -145,7 +145,7 @@ async def test_agent_opens_toolbox_then_uses_tool():
         AssistantMessage(content=[ToolCall(id="t2", name="exit_work", kwargs={})]),
     ]
     provider = MockProvider(responses=responses)
-    agent = Agent(name="a", provider=provider, toolboxes=[toolbox])
+    agent = CommonAgent(name="a", provider=provider, toolboxes=[toolbox])
     await agent.call([UserMessage(message="go")])
 
     # Turn 1: management tools present, toolbox tools absent

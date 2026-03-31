@@ -9,7 +9,7 @@ import asyncio
 import sys
 
 from smagentic import (
-    Agent,
+    CommonAgent,
     Runner,
     StopAction,
 )
@@ -48,12 +48,12 @@ def build_workflow() -> StateMachineWorkflow:
         initial_state="implement",
         states={
             "implement": AgentState(
-                agent=Agent(provider=implementer_provider),
+                agent=CommonAgent(provider=implementer_provider),
                 state_prompt=IMPLEMENTER_PROMPT,
                 transitions=["review", "done"],
             ),
             "review": AgentState(
-                agent=Agent(provider=reviewer_provider),
+                agent=CommonAgent(provider=reviewer_provider),
                 state_prompt=REVIEWER_PROMPT,
                 transitions=["implement", "done"],
             ),
