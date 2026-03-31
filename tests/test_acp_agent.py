@@ -5,7 +5,7 @@ from smagentic.acp_agent import AcpAgent
 
 
 def test_acp_agent_requires_agent_name():
-    with pytest.raises((ValueError, ValidationError)):
+    with pytest.raises(ValidationError):
         AcpAgent(name="a", agent_name="")
 
 

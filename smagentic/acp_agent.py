@@ -1,6 +1,6 @@
 from typing import Any
 
-from pydantic import Field, PrivateAttr
+from pydantic import Field, PrivateAttr, field_validator
 
 from smagentic.agent import Agent
 from smagentic.messages import AssistantMessage, Message, ToolResult
@@ -20,9 +20,12 @@ class AcpAgent(Agent):
     _process: Any | None = PrivateAttr(default=None)
     _messages_sent_count: int = PrivateAttr(default=0)
 
-    def model_post_init(self, __context: Any) -> None:
-        if not self.agent_name:
+    @field_validator("agent_name")
+    @classmethod
+    def _agent_name_not_empty(cls, v: str) -> str:
+        if not v:
             raise ValueError("agent_name must not be empty")
+        return v
 
     async def call(
         self, messages: list[Message], *extra_tools: Tool
