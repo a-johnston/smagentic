@@ -215,3 +215,136 @@ async def test_close_without_process_is_safe():
 
     mock_client.__aexit__.assert_awaited_once()
     # No exception raised
+
+
+def _make_acp_run(text: str) -> MagicMock:
+    """Build a mock acp Run with a single text output."""
+    mock_output = MagicMock()
+    mock_output.__str__ = lambda self: text
+    mock_run = MagicMock()
+    mock_run.output = [mock_output]
+    mock_run.raise_for_status = MagicMock()
+    return mock_run
+
+
+def _make_agent_with_mock_session(mock_session_client) -> AcpAgent:
+    """Create an AcpAgent whose _session_client is pre-set (skips _ensure_connected)."""
+    agent = AcpAgent(name="a", agent_name="bot")
+    agent._session_client = mock_session_client
+    return agent
+
+
+@pytest.mark.asyncio
+async def test_call_no_tool_call_returns_message_and_empty_list():
+    mock_run = _make_acp_run("Hello, I am an ACP agent.")
+    mock_session = MagicMock()
+    mock_session.run_sync = AsyncMock(return_value=mock_run)
+
+    agent = _make_agent_with_mock_session(mock_session)
+    messages = [UserMessage(message="Hi")]
+
+    response, results = await agent.call(messages)  # type: ignore
+
+    assert isinstance(response, AssistantMessage)
+    assert results == []
+    assert len(messages) == 2  # UserMessage + AssistantMessage appended
+
+
+@pytest.mark.asyncio
+async def test_call_tool_call_returns_tool_result():
+    mock_run = _make_acp_run('Transitioning.\nTOOL_CALL: transition({"state": "done"})')
+    mock_session = MagicMock()
+    mock_session.run_sync = AsyncMock(return_value=mock_run)
+
+    def transition(state: str) -> str:
+        return state
+
+    transition_tool = Tool.from_function(transition, return_to_workflow=True)
+
+    agent = _make_agent_with_mock_session(mock_session)
+    messages = [UserMessage(message="proceed")]
+
+    response, results = await agent.call(messages, transition_tool)  # type: ignore
+
+    assert len(results) == 1
+    assert results[0].return_to_workflow is True
+    assert results[0].tool_call.name == "transition"
+    assert results[0].tool_call.kwargs == {"state": "done"}
+
+
+@pytest.mark.asyncio
+async def test_call_unknown_tool_returns_error_result():
+    mock_run = _make_acp_run('TOOL_CALL: nonexistent({"x": 1})')
+    mock_session = MagicMock()
+    mock_session.run_sync = AsyncMock(return_value=mock_run)
+
+    agent = _make_agent_with_mock_session(mock_session)
+    messages = [UserMessage(message="go")]
+
+    response, results = await agent.call(messages)  # type: ignore
+
+    assert len(results) == 1
+    assert results[0].is_error is True
+    assert "nonexistent" in results[0].result
+
+
+@pytest.mark.asyncio
+async def test_call_resets_session_on_error():
+    mock_session = MagicMock()
+    mock_session.run_sync = AsyncMock(side_effect=RuntimeError("connection reset"))
+
+    agent = _make_agent_with_mock_session(mock_session)
+    messages = [UserMessage(message="hi")]
+
+    response, results = await agent.call(messages)  # type: ignore
+
+    assert agent._session_client is None  # reset for next call
+    assert agent._client is None
+    assert isinstance(response, AssistantMessage)
+
+
+@pytest.mark.asyncio
+async def test_call_sends_only_new_messages_on_second_call():
+    """Messages already sent in a previous call are not resent in the next call."""
+    mock_run_1 = _make_acp_run("First response.")
+    mock_run_2 = _make_acp_run("Second response.")
+    mock_session = MagicMock()
+    mock_session.run_sync = AsyncMock(side_effect=[mock_run_1, mock_run_2])
+
+    agent = _make_agent_with_mock_session(mock_session)
+    messages = [UserMessage(message="first")]
+
+    # First call
+    await agent.call(messages)  # type: ignore
+    first_call_input = mock_session.run_sync.call_args_list[0].args[0]
+    assert "first" in first_call_input
+
+    # Second call with a new message appended
+    messages.append(UserMessage(message="second"))
+    await agent.call(messages)  # type: ignore
+    second_call_input = mock_session.run_sync.call_args_list[1].args[0]
+
+    # Only the new message should be in the second input
+    assert "second" in second_call_input
+    assert "first" not in second_call_input
+
+
+@pytest.mark.asyncio
+async def test_call_includes_tool_preamble_in_input():
+    mock_run = _make_acp_run("No tool needed.")
+    mock_session = MagicMock()
+    mock_session.run_sync = AsyncMock(return_value=mock_run)
+
+    def transition(state: str) -> str:
+        """Transition workflow."""
+        return state
+
+    transition_tool = Tool.from_function(transition, return_to_workflow=True)
+
+    agent = _make_agent_with_mock_session(mock_session)
+    messages = [UserMessage(message="go")]
+    await agent.call(messages, transition_tool)  # type: ignore
+
+    call_input = mock_session.run_sync.call_args.args[0]
+    assert "TOOL_CALL:" in call_input
+    assert "transition" in call_input
