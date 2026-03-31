@@ -68,6 +68,64 @@ def _parse_context(items: list[tuple[str, str]]) -> dict[str, str]:
     return dict(items)
 
 
+def _build_reply_steps(pending: PendingTaskStep, message: str, transition: str) -> PendingTaskStep:
+    finalized = pending.finalize(message=message)
+    return finalized.next_task(transition)
+
+
+def handle_reply(args) -> None:
+    resp = niquests.get(f"{args.url}/tasks/{args.task_id}")
+    resp.raise_for_status()
+    action = Action.model_validate(resp.json())
+
+    if not isinstance(action, PendingAction):
+        err_console.print(
+            f"[red]Task {args.task_id!r} is not pending (got {type(action).__name__})[/red]"
+        )
+        sys.exit(1)
+
+    transitions = action.transitions
+    message = args.message
+    if message is None:
+        console.print(f"\n[bold]Prompt:[/bold] {action.prompt}")
+        if len(transitions) == 1:
+            console.print(f"[dim]Transition: {transitions[0]} (auto-selected)[/dim]\n")
+        else:
+            choices = "  ".join(f"[{i + 1}] {t}" for i, t in enumerate(transitions))
+            console.print(f"[dim]Transitions: {choices}[/dim]\n")
+        message = input("Your reply: ").strip()
+
+    transition = args.transition
+    if transition is None:
+        if len(transitions) == 1:
+            transition = transitions[0]
+        else:
+            choices = "  ".join(f"[{i + 1}] {t}" for i, t in enumerate(transitions))
+            console.print(f"Transitions: {choices}")
+            choice = input(f"Transition [1-{len(transitions)}]: ").strip()
+            try:
+                idx = int(choice) - 1
+                if idx < 0 or idx >= len(transitions):
+                    raise IndexError
+                transition = transitions[idx]
+            except ValueError, IndexError:
+                err_console.print(f"[red]Invalid choice: {choice!r}[/red]")
+                sys.exit(1)
+    elif transition not in transitions:
+        err_console.print(f"[red]Unknown transition {transition!r}. Available: {transitions}[/red]")
+        sys.exit(1)
+
+    next_step = _build_reply_steps(action.task, message, transition)
+    submit = SubmitTaskArgs(task=next_step, overwrite=False)
+    resp = niquests.post(
+        f"{args.url}/tasks",
+        data=submit.model_dump_json(),
+        headers={"content-type": "application/json"},
+    )
+    resp.raise_for_status()
+    console.print(f"Submitted → task {next_step.task_id} step {next_step.step}")
+
+
 def handle_run(args) -> None:
     context = _parse_context(args.context or [])
     step = InitialTaskStep.create(
@@ -115,6 +173,14 @@ def main() -> None:
         help="Context key=value (repeatable)",
     )
     run_p.set_defaults(func=handle_run)
+
+    reply_p = subparsers.add_parser("reply", help="Reply to a pending task")
+    reply_p.add_argument("task_id", help="Task ID")
+    reply_p.add_argument(
+        "message", nargs="?", default=None, help="Reply message (interactive if omitted)"
+    )
+    reply_p.add_argument("--transition", default=None, help="Next state to transition to")
+    reply_p.set_defaults(func=handle_reply)
 
     args = parser.parse_args()
     args.func(args)

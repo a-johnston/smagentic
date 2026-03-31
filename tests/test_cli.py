@@ -158,3 +158,93 @@ def test_handle_run_passes_context():
         handle_run(_make_args(workflow="wf", message="hi", context=[("key", "val")]))
         payload = json.loads(mock_post.call_args[1]["data"])
         assert payload["task"]["context"] == {"key": "val"}
+
+
+def test_build_reply_steps():
+    from smagentic.cli import _build_reply_steps
+    from smagentic.task import PendingTaskStep
+
+    pending = PendingTaskStep(workflow_name="test-wf", state_name="ask-user", task_id="abc123")
+    next_step = _build_reply_steps(pending, "my answer", "done")
+
+    assert next_step.task_id == "abc123"
+    assert next_step.state_name == "done"
+    assert next_step.step == 1
+    assert next_step.maybe_previous.message == "my answer"  # type: ignore[union-attr]
+
+
+def test_handle_reply_single_transition_auto_selected():
+    from smagentic.actions import PendingAction
+    from smagentic.cli import handle_reply
+    from smagentic.task import PendingTaskStep
+
+    pending = PendingTaskStep(workflow_name="wf", state_name="ask", task_id="t1")
+    action = PendingAction(task=pending, prompt="What?", transitions=["done"])
+
+    get_resp = MagicMock()
+    get_resp.json.return_value = action.model_dump()
+    post_resp = MagicMock()
+    post_resp.json.return_value = {"task_id": "t1"}
+
+    with (
+        patch("niquests.get", return_value=get_resp),
+        patch("niquests.post", return_value=post_resp) as mock_post,
+    ):
+        handle_reply(_make_args(task_id="t1", message="yes", transition=None))
+        payload = json.loads(mock_post.call_args[1]["data"])
+        assert payload["task"]["state_name"] == "done"
+        assert payload["task"]["maybe_previous"]["message"] == "yes"
+
+
+def test_handle_reply_explicit_transition():
+    from smagentic.actions import PendingAction
+    from smagentic.cli import handle_reply
+    from smagentic.task import PendingTaskStep
+
+    pending = PendingTaskStep(workflow_name="wf", state_name="ask", task_id="t1")
+    action = PendingAction(task=pending, prompt="What?", transitions=["yes", "no"])
+
+    get_resp = MagicMock()
+    get_resp.json.return_value = action.model_dump()
+    post_resp = MagicMock()
+    post_resp.json.return_value = {"task_id": "t1"}
+
+    with (
+        patch("niquests.get", return_value=get_resp),
+        patch("niquests.post", return_value=post_resp) as mock_post,
+    ):
+        handle_reply(_make_args(task_id="t1", message="go ahead", transition="yes"))
+        payload = json.loads(mock_post.call_args[1]["data"])
+        assert payload["task"]["state_name"] == "yes"
+
+
+def test_handle_reply_bad_transition_exits():
+    from smagentic.actions import PendingAction
+    from smagentic.cli import handle_reply
+    from smagentic.task import PendingTaskStep
+
+    pending = PendingTaskStep(workflow_name="wf", state_name="ask", task_id="t1")
+    action = PendingAction(task=pending, prompt="What?", transitions=["yes", "no"])
+
+    get_resp = MagicMock()
+    get_resp.json.return_value = action.model_dump()
+
+    with patch("niquests.get", return_value=get_resp), pytest.raises(SystemExit):
+        handle_reply(_make_args(task_id="t1", message="go", transition="maybe"))
+
+
+def test_handle_reply_not_pending_exits():
+    from smagentic.actions import StopAction
+    from smagentic.cli import handle_reply
+    from smagentic.task import FinalizedTaskStep
+
+    finalized = FinalizedTaskStep(
+        workflow_name="wf", state_name="done", task_id="t1", message="done"
+    )
+    action = StopAction(task=finalized)
+
+    get_resp = MagicMock()
+    get_resp.json.return_value = action.model_dump()
+
+    with patch("niquests.get", return_value=get_resp), pytest.raises(SystemExit):
+        handle_reply(_make_args(task_id="t1", message="hi", transition="done"))
