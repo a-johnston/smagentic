@@ -5,18 +5,23 @@ from smagentic.config import Config
 from smagentic.messages import AssistantMessage, TextContent, ToolCall, UserMessage
 from smagentic.providers import Provider
 from smagentic.tool import tool
-from smagentic.toolbox import Toolbox, _make_toolbox_tools
+from smagentic.toolbox import CommonToolbox, Toolbox, _make_toolbox_tools
+
+
+def test_default_toolbox():
+    tb = Toolbox.model_validate(dict(name="search", description="search_tools", tools=[]))
+    assert tb == CommonToolbox(name="search", description="search_tools", tools=[])
 
 
 def test_make_toolbox_tools_returns_two_tools():
-    tb = Toolbox(name="search", description="search tools")
+    tb = CommonToolbox(name="search", description="search tools")
     tools = _make_toolbox_tools([tb], set())
     assert len(tools) == 2
     assert {t.name for t in tools} == {"open_toolboxes", "close_toolboxes"}
 
 
 async def test_open_toolboxes_updates_open_set():
-    tb = Toolbox(name="search", description="find things")
+    tb = CommonToolbox(name="search", description="find things")
     open_set: set[str] = set()
     open_tool, _ = _make_toolbox_tools([tb], open_set)
     result = await open_tool(names=["search"])
@@ -25,7 +30,7 @@ async def test_open_toolboxes_updates_open_set():
 
 
 async def test_close_toolboxes_updates_open_set():
-    tb = Toolbox(name="search", description="find things")
+    tb = CommonToolbox(name="search", description="find things")
     open_set: set[str] = {"search"}
     _, close_tool = _make_toolbox_tools([tb], open_set)
     result = await close_tool(names=["search"])
@@ -34,10 +39,10 @@ async def test_close_toolboxes_updates_open_set():
 
 
 async def test_open_toolboxes_glob_matching():
-    tbs = [
-        Toolbox(name="code_search", description="search code"),
-        Toolbox(name="code_run", description="run code"),
-        Toolbox(name="web_search", description="search web"),
+    tbs: list[Toolbox] = [
+        CommonToolbox(name="code_search", description="search code"),
+        CommonToolbox(name="code_run", description="run code"),
+        CommonToolbox(name="web_search", description="search web"),
     ]
     open_set: set[str] = set()
     open_tool, _ = _make_toolbox_tools(tbs, open_set)
@@ -46,10 +51,10 @@ async def test_open_toolboxes_glob_matching():
 
 
 async def test_open_toolboxes_multiple_patterns():
-    tbs = [
-        Toolbox(name="code_search", description="search code"),
-        Toolbox(name="web_search", description="search web"),
-        Toolbox(name="run", description="run things"),
+    tbs: list[Toolbox] = [
+        CommonToolbox(name="code_search", description="search code"),
+        CommonToolbox(name="web_search", description="search web"),
+        CommonToolbox(name="run", description="run things"),
     ]
     open_set: set[str] = set()
     open_tool, _ = _make_toolbox_tools(tbs, open_set)
@@ -58,7 +63,7 @@ async def test_open_toolboxes_multiple_patterns():
 
 
 async def test_open_toolboxes_skips_already_open():
-    tb = Toolbox(name="tb", description="")
+    tb = CommonToolbox(name="tb", description="")
     open_set: set[str] = {"tb"}
     open_tool, _ = _make_toolbox_tools([tb], open_set)
     result = await open_tool(names=["tb"])
@@ -66,8 +71,8 @@ async def test_open_toolboxes_skips_already_open():
 
 
 def test_open_toolboxes_docstring_lists_only_closed():
-    tb_open = Toolbox(name="open_tb", description="already open")
-    tb_closed = Toolbox(name="closed_tb", description="not yet open")
+    tb_open = CommonToolbox(name="open_tb", description="already open")
+    tb_closed = CommonToolbox(name="closed_tb", description="not yet open")
     open_set: set[str] = {"open_tb"}
     open_tool, close_tool = _make_toolbox_tools([tb_open, tb_closed], open_set)
     assert "closed_tb" in open_tool.description
@@ -77,7 +82,7 @@ def test_open_toolboxes_docstring_lists_only_closed():
 
 
 async def test_close_toolboxes_no_matching_open():
-    tb = Toolbox(name="tb", description="")
+    tb = CommonToolbox(name="tb", description="")
     open_set: set[str] = set()  # nothing is open
     _, close_tool = _make_toolbox_tools([tb], open_set)
     result = await close_tool(names=["tb"])
@@ -119,7 +124,7 @@ async def test_agent_toolbox_default_closed_hides_tools():
     def work() -> str:
         return "done"
 
-    tb = Toolbox(name="tb", description="tools", tools=[work], default_open=False)
+    tb = CommonToolbox(name="tb", description="tools", tools=[work], default_open=False)
     provider = CapturingProvider(responses=[AssistantMessage(content=[TextContent(text="hi")])])
     agent = Agent(name="a", provider=provider, toolboxes=[tb])
     await agent.call([UserMessage(message="go")])
@@ -134,7 +139,7 @@ async def test_agent_toolbox_default_open_exposes_tools():
     def work() -> str:
         return "done"
 
-    tb = Toolbox(name="tb", description="tools", tools=[work], default_open=True)
+    tb = CommonToolbox(name="tb", description="tools", tools=[work], default_open=True)
     provider = CapturingProvider(responses=[AssistantMessage(content=[TextContent(text="hi")])])
     agent = Agent(name="a", provider=provider, toolboxes=[tb])
     await agent.call([UserMessage(message="go")])
@@ -152,7 +157,7 @@ async def test_agent_opens_toolbox_then_uses_tool():
     def exit_work() -> str:
         return "exit"
 
-    tb = Toolbox(name="tb", description="tools", tools=[work, exit_work], default_open=False)
+    tb = CommonToolbox(name="tb", description="tools", tools=[work, exit_work], default_open=False)
     responses = [
         # Turn 1: LLM opens the toolbox
         AssistantMessage(
@@ -182,7 +187,7 @@ async def test_agent_open_set_resets_per_call():
     def work() -> str:
         return "done"
 
-    tb = Toolbox(name="tb", description="", tools=[work], default_open=False)
+    tb = CommonToolbox(name="tb", description="", tools=[work], default_open=False)
     responses = [
         # First call, turn 1: open the toolbox
         AssistantMessage(
@@ -220,7 +225,7 @@ def test_config_has_toolboxes_field():
     assert config.toolboxes["my_tb"].default_open is False
 
 
-def test_config_toolbox_references_tool_by_name():
+async def test_config_toolbox_references_tool_by_name():
     """Toolbox defined after tools in Config can reference a Tool by string name."""
     config = Config.model_validate(
         {
@@ -239,5 +244,5 @@ def test_config_toolbox_references_tool_by_name():
             },
         }
     )
-    assert len(config.toolboxes["my_tb"].tools) == 1
-    assert config.toolboxes["my_tb"].tools[0].name == "my_tool"
+    tb_tools = await config.toolboxes["my_tb"].get_tools()
+    assert tb_tools == [config.tools["my_tool"]]

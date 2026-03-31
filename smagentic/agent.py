@@ -39,7 +39,9 @@ class Agent(NamedMagicModel):
         open_set: set[str] = {tb.name for tb in self.toolboxes if tb.default_open}
 
         while True:
-            toolbox_tools = [t for tb in self.toolboxes if tb.name in open_set for t in tb.tools]
+            toolbox_tools = [
+                t for tb in self.toolboxes if tb.name in open_set for t in await tb.get_tools()
+            ]
             management_tools = (
                 _make_toolbox_tools(self.toolboxes, open_set) if self.toolboxes else []
             )

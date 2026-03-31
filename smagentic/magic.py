@@ -262,6 +262,28 @@ class MagicModel(BaseModel):
             by_name=by_name,
         )
 
+    @classmethod
+    def model_validate_json(
+        cls,
+        json_data: str | bytes | bytearray,
+        *,
+        strict: bool | None = None,
+        extra: ExtraValues | None = None,
+        context: Any = _unspecified,
+        by_alias: bool | None = None,
+        by_name: bool | None = None,
+    ) -> Self:
+        if context == _unspecified:
+            context = MagicInstanceContext()
+        return super().model_validate_json(
+            json_data,
+            strict=strict,
+            extra=extra,
+            context=context,
+            by_alias=by_alias,
+            by_name=by_name,
+        )
+
 
 class NamedMagicModel(MagicModel, meta=True):
     """Specialized MagicModel which always has a string name field. If validating with a

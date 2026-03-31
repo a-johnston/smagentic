@@ -1,3 +1,4 @@
+from abc import abstractmethod
 from collections.abc import Awaitable, Callable
 from fnmatch import fnmatch
 
@@ -8,10 +9,21 @@ from smagentic.tool import Tool
 from smagentic.util import partition
 
 
-class Toolbox(NamedMagicModel):
+class Toolbox(NamedMagicModel, abstract=True, default="common"):
     description: str = Field(default="")
     default_open: bool = Field(default=False)
+
+    @abstractmethod
+    async def get_tools(self) -> list[Tool]:
+        """Return all tools for this toolbox"""
+        raise NotImplementedError
+
+
+class CommonToolbox(Toolbox):
     tools: list[Tool] = Field(default_factory=list)
+
+    async def get_tools(self) -> list[Tool]:
+        return self.tools
 
 
 def _make_toolbox_tools(toolboxes: list[Toolbox], open_set: set[str]) -> list[Tool]:
