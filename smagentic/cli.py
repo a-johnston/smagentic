@@ -57,6 +57,34 @@ def handle_task(args) -> None:
     print_json(data=resp.json())
 
 
+def _parse_kv(value: str) -> tuple[str, str]:
+    if "=" not in value:
+        raise argparse.ArgumentTypeError(f"expected KEY=VALUE, got {value!r}")
+    k, _, v = value.partition("=")
+    return (k, v)
+
+
+def _parse_context(items: list[tuple[str, str]]) -> dict[str, str]:
+    return dict(items)
+
+
+def handle_run(args) -> None:
+    context = _parse_context(args.context or [])
+    step = InitialTaskStep.create(
+        workflow_name=args.workflow,
+        message=args.message,
+        context=context,
+    )
+    submit = SubmitTaskArgs(task=step, overwrite=False)
+    resp = niquests.post(
+        f"{args.url}/tasks",
+        data=submit.model_dump_json(),
+        headers={"content-type": "application/json"},
+    )
+    resp.raise_for_status()
+    print(f"task_id: {resp.json()['task_id']}")
+
+
 def main() -> None:
     parser = _make_client_parser()
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -74,6 +102,19 @@ def main() -> None:
     task_p = subparsers.add_parser("task", help="Get task info")
     task_p.add_argument("task_id", help="Task ID")
     task_p.set_defaults(func=handle_task)
+
+    run_p = subparsers.add_parser("run", help="Submit a new workflow run")
+    run_p.add_argument("workflow", help="Workflow name")
+    run_p.add_argument("message", help="Initial message")
+    run_p.add_argument(
+        "--context",
+        type=_parse_kv,
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Context key=value (repeatable)",
+    )
+    run_p.set_defaults(func=handle_run)
 
     args = parser.parse_args()
     args.func(args)
