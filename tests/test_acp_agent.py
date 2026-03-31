@@ -350,6 +350,64 @@ async def test_call_includes_tool_preamble_in_input():
     assert "transition" in call_input
 
 
+@pytest.mark.asyncio
+async def test_call_connection_error_returns_error_message():
+    agent = AcpAgent(name="a", agent_name="bot", url="http://localhost:19999")
+    # Patch _ensure_connected to raise immediately
+    with patch.object(agent, "_ensure_connected", side_effect=OSError("refused")):
+        response, results = await agent.call([UserMessage(message="hi")])  # type: ignore
+
+    assert results == []
+    assert "Error connecting" in next((c.text for c in response.get_content(TextContent)), "")
+
+
+@pytest.mark.asyncio
+async def test_call_tool_execution_error_returns_error_result():
+    mock_run = _make_acp_run('TOOL_CALL: boom({"x": 1})')
+    mock_session = MagicMock()
+    mock_session.run_sync = AsyncMock(return_value=mock_run)
+
+    def boom(x: int) -> str:
+        raise ValueError("kaboom")
+
+    boom_tool = Tool.from_function(boom, return_to_workflow=True)
+
+    agent = _make_agent_with_mock_session(mock_session)
+    response, results = await agent.call([UserMessage(message="go")], boom_tool)  # type: ignore
+
+    assert len(results) == 1
+    assert results[0].is_error is True
+    assert "kaboom" in results[0].result
+
+
+@pytest.mark.asyncio
+async def test_call_non_workflow_tool_continues_loop():
+    """A tool without return_to_workflow causes a second ACP call with the tool result."""
+    mock_run_1 = _make_acp_run('TOOL_CALL: lookup({"key": "foo"})')
+    mock_run_2 = _make_acp_run("The value is bar.")
+    mock_session = MagicMock()
+    mock_session.run_sync = AsyncMock(side_effect=[mock_run_1, mock_run_2])
+
+    def lookup(key: str) -> str:
+        return "bar"
+
+    lookup_tool = Tool.from_function(lookup, return_to_workflow=False)
+
+    agent = _make_agent_with_mock_session(mock_session)
+    messages = [UserMessage(message="what is foo?")]
+
+    response, results = await agent.call(messages, lookup_tool)  # type: ignore
+
+    # Two ACP calls were made
+    assert mock_session.run_sync.await_count == 2
+    # Final response has no tool call
+    assert results == []
+    assert "bar" in next((c.text for c in response.get_content(TextContent)), "")
+    # Tool result was included in the second ACP input
+    second_input = mock_session.run_sync.call_args_list[1].args[0]
+    assert "Tool result (lookup)" in second_input
+
+
 def test_acp_agent_exported_from_package():
     from smagentic import AcpAgent as _AcpAgent  # noqa: PLC0415
 

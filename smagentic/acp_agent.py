@@ -83,6 +83,8 @@ class AcpAgent(Agent):
     url: str = Field(default="http://localhost:8000")
     agent_name: str
     command: list[str] | None = Field(default=None)
+    # TODO: acp-sdk Session does not currently accept metadata; this field is reserved
+    # for future use when the protocol adds metadata support.
     session_metadata: dict[str, Any] = Field(default_factory=dict)
 
     _client: Any | None = PrivateAttr(default=None)
