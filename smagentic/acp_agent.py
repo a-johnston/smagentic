@@ -1,3 +1,4 @@
+import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -50,6 +51,28 @@ def _build_tool_preamble(tools: Sequence[Tool]) -> str:
         )
         lines.append(f"- {t.name}({params}) — {t.description}")
     return "\n".join(lines)
+
+
+def _parse_tool_call_line(text: str) -> tuple[str, dict[str, Any]] | None:
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("TOOL_CALL:"):
+            continue
+        rest = line[len("TOOL_CALL:") :].strip()
+        paren_pos = rest.find("(")
+        if paren_pos == -1:
+            continue
+        name = rest[:paren_pos].strip()
+        args_str = rest[paren_pos + 1 :]
+        if args_str.endswith(")"):
+            args_str = args_str[:-1]
+        try:
+            kwargs = json.loads(args_str)
+            if isinstance(kwargs, dict):
+                return name, kwargs
+        except json.JSONDecodeError, ValueError:
+            pass
+    return None
 
 
 class AcpAgent(Agent):

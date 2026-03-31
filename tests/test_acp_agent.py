@@ -1,7 +1,12 @@
 import pytest
 from pydantic import ValidationError
 
-from smagentic.acp_agent import AcpAgent, _build_tool_preamble, _format_messages
+from smagentic.acp_agent import (
+    AcpAgent,
+    _build_tool_preamble,
+    _format_messages,
+    _parse_tool_call_line,
+)
 from smagentic.messages import (
     AssistantMessage,
     TextContent,
@@ -86,3 +91,32 @@ def test_build_tool_preamble_lists_tools():
     assert "TOOL_CALL:" in preamble
     assert "transition" in preamble
     assert "state" in preamble
+
+
+def test_parse_tool_call_no_match():
+    assert _parse_tool_call_line("Just some text") is None
+
+
+def test_parse_tool_call_empty():
+    assert _parse_tool_call_line("") is None
+
+
+def test_parse_tool_call_valid():
+    result = _parse_tool_call_line('TOOL_CALL: transition({"state": "done"})')
+    assert result == ("transition", {"state": "done"})
+
+
+def test_parse_tool_call_with_surrounding_text():
+    text = 'I think we should move on.\nTOOL_CALL: transition({"state": "review"})\nThat is all.'
+    result = _parse_tool_call_line(text)
+    assert result == ("transition", {"state": "review"})
+
+
+def test_parse_tool_call_malformed_json():
+    result = _parse_tool_call_line("TOOL_CALL: transition({bad json})")
+    assert result is None
+
+
+def test_parse_tool_call_nested_args():
+    result = _parse_tool_call_line('TOOL_CALL: foo({"a": {"b": 1}})')
+    assert result == ("foo", {"a": {"b": 1}})
