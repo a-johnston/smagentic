@@ -233,6 +233,21 @@ def test_handle_reply_bad_transition_exits():
         handle_reply(_make_args(task_id="t1", message="go", transition="maybe"))
 
 
+def test_handle_host_calls_uvicorn(tmp_path):
+    from smagentic.cli import handle_host
+
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text("workflows: {}\n")
+
+    with patch("uvicorn.run") as mock_run, patch("smagentic.cli.create_app") as mock_create:
+        mock_create.return_value = MagicMock()
+        handle_host(_make_args(configs=[cfg], host="127.0.0.1", port=8000, db_path=None))
+        mock_create.assert_called_once_with([cfg], db_path=None)
+        mock_run.assert_called_once()
+        assert mock_run.call_args[1]["host"] == "127.0.0.1"
+        assert mock_run.call_args[1]["port"] == 8000
+
+
 def test_handle_reply_not_pending_exits():
     from smagentic.actions import StopAction
     from smagentic.cli import handle_reply

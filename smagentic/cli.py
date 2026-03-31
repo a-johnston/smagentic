@@ -108,7 +108,7 @@ def handle_reply(args) -> None:
                 if idx < 0 or idx >= len(transitions):
                     raise IndexError
                 transition = transitions[idx]
-            except (ValueError, IndexError):
+            except ValueError, IndexError:
                 err_console.print(f"[red]Invalid choice: {choice!r}[/red]")
                 sys.exit(1)
     elif transition not in transitions:
@@ -143,9 +143,25 @@ def handle_run(args) -> None:
     print(f"task_id: {resp.json()['task_id']}")
 
 
+def handle_host(args) -> None:
+    import uvicorn
+
+    app = create_app(args.configs, db_path=args.db_path)
+    uvicorn.run(app, host=args.host, port=args.port)
+
+
 def main() -> None:
     parser = _make_client_parser()
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    host_p = subparsers.add_parser("host", help="Launch the smagentic server")
+    host_p.add_argument("configs", nargs="+", type=Path, help="Config file paths")
+    host_p.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    host_p.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    host_p.add_argument(
+        "--db-path", type=Path, default=None, dest="db_path", help="SQLite database path"
+    )
+    host_p.set_defaults(func=handle_host)
 
     workflows_p = subparsers.add_parser("workflows", help="List available workflows")
     workflows_p.set_defaults(func=handle_workflows)
