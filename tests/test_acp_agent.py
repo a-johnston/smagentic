@@ -23,24 +23,29 @@ from smagentic.tool import Tool
 
 def test_acp_agent_requires_agent_name():
     with pytest.raises(ValidationError):
-        AcpAgent(name="a", agent_name="")
+        AcpAgent()
 
 
 def test_acp_agent_constructs_with_url():
-    agent = AcpAgent(name="a", agent_name="my-agent", url="http://localhost:8000")
-    assert agent.agent_name == "my-agent"
+    agent = AcpAgent(name="a", acp_agent_name="my-agent", url="http://localhost:8000")
+    assert agent.acp_agent_name == "my-agent"
     assert agent.url == "http://localhost:8000"
     assert agent.command is None
 
 
+def test_acp_agent_defaults_acp_agent_name_to_name():
+    agent = AcpAgent(name="my-agent")
+    assert agent.acp_agent_name == "my-agent"
+
+
 def test_acp_agent_constructs_with_command():
-    agent = AcpAgent(name="a", agent_name="my-agent", command=["python", "agent.py"])
+    agent = AcpAgent(name="a", acp_agent_name="my-agent", command=["python", "agent.py"])
     assert agent.command == ["python", "agent.py"]
     assert agent.url == "http://localhost:8000"  # default
 
 
 def test_acp_agent_type_discriminator():
-    dump = AcpAgent(name="a", agent_name="x").model_dump()
+    dump = AcpAgent(name="a").model_dump()
     assert dump["type"] == "acp"
 
 
@@ -139,7 +144,7 @@ async def test_ensure_connected_creates_client_and_session():
     mock_client = _make_mock_client()
 
     with patch("smagentic.acp_agent.Client", return_value=mock_client) as MockClient:
-        agent = AcpAgent(name="a", agent_name="bot", url="http://localhost:9000")
+        agent = AcpAgent(name="a", acp_agent_name="bot", url="http://localhost:9000")
         await agent._ensure_connected()
 
     MockClient.assert_called_once_with(base_url="http://localhost:9000")
@@ -153,24 +158,36 @@ async def test_ensure_connected_is_idempotent():
     mock_client = _make_mock_client()
 
     with patch("smagentic.acp_agent.Client", return_value=mock_client):
-        agent = AcpAgent(name="a", agent_name="bot")
+        agent = AcpAgent(name="a")
         await agent._ensure_connected()
         await agent._ensure_connected()  # second call
 
     assert mock_client.__aenter__.await_count == 1  # only called once
 
 
+def _make_mock_writer() -> MagicMock:
+    writer = MagicMock()
+    writer.close = MagicMock()
+    writer.wait_closed = AsyncMock()
+    return writer
+
+
 @pytest.mark.asyncio
 async def test_ensure_connected_spawns_process_when_command_set():
     mock_client = _make_mock_client()
     mock_process = MagicMock()
+    mock_writer = _make_mock_writer()
 
     with (
         patch("smagentic.acp_agent.Client", return_value=mock_client),
         patch("asyncio.create_subprocess_exec", return_value=mock_process) as mock_spawn,
-        patch("asyncio.sleep", new_callable=AsyncMock),
+        patch(
+            "asyncio.open_connection",
+            new_callable=AsyncMock,
+            return_value=(MagicMock(), mock_writer),
+        ),
     ):
-        agent = AcpAgent(name="a", agent_name="bot", command=["python", "agent.py"])
+        agent = AcpAgent(name="a", acp_agent_name="bot", command=["python", "agent.py"])
         await agent._ensure_connected()
 
     mock_spawn.assert_called_once_with(
@@ -187,13 +204,18 @@ async def test_close_exits_client_and_terminates_process():
     mock_client = _make_mock_client()
     mock_process = MagicMock()
     mock_process.wait = AsyncMock()
+    mock_writer = _make_mock_writer()
 
     with (
         patch("smagentic.acp_agent.Client", return_value=mock_client),
         patch("asyncio.create_subprocess_exec", return_value=mock_process),
-        patch("asyncio.sleep", new_callable=AsyncMock),
+        patch(
+            "asyncio.open_connection",
+            new_callable=AsyncMock,
+            return_value=(MagicMock(), mock_writer),
+        ),
     ):
-        agent = AcpAgent(name="a", agent_name="bot", command=["python", "agent.py"])
+        agent = AcpAgent(name="a", acp_agent_name="bot", command=["python", "agent.py"])
         await agent._ensure_connected()
         await agent.close()
 
@@ -209,12 +231,22 @@ async def test_close_without_process_is_safe():
     mock_client = _make_mock_client()
 
     with patch("smagentic.acp_agent.Client", return_value=mock_client):
-        agent = AcpAgent(name="a", agent_name="bot", url="http://localhost:8000")
+        agent = AcpAgent(name="a", acp_agent_name="bot", url="http://localhost:8000")
         await agent._ensure_connected()
         await agent.close()
 
     mock_client.__aexit__.assert_awaited_once()
     # No exception raised
+
+
+@pytest.mark.asyncio
+async def test_wait_for_server_raises_timeout_when_server_unavailable():
+    agent = AcpAgent(name="a", startup_timeout=0.1)
+    with (
+        patch("asyncio.open_connection", side_effect=OSError("refused")),
+        pytest.raises(TimeoutError, match="did not become ready"),
+    ):
+        await agent._wait_for_server()
 
 
 def _make_acp_run(text: str) -> MagicMock:
@@ -229,7 +261,7 @@ def _make_acp_run(text: str) -> MagicMock:
 
 def _make_agent_with_mock_session(mock_session_client) -> AcpAgent:
     """Create an AcpAgent whose _session_client is pre-set (skips _ensure_connected)."""
-    agent = AcpAgent(name="a", agent_name="bot")
+    agent = AcpAgent(name="bot")
     agent._session_client = mock_session_client
     return agent
 
@@ -352,7 +384,7 @@ async def test_call_includes_tool_preamble_in_input():
 
 @pytest.mark.asyncio
 async def test_call_connection_error_returns_error_message():
-    agent = AcpAgent(name="a", agent_name="bot", url="http://localhost:19999")
+    agent = AcpAgent(name="a", acp_agent_name="bot", url="http://localhost:19999")
     # Patch _ensure_connected to raise immediately
     with patch.object(agent, "_ensure_connected", side_effect=OSError("refused")):
         response, results = await agent.call([UserMessage(message="hi")])  # type: ignore
