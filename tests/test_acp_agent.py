@@ -185,7 +185,7 @@ async def test_ensure_connected_spawns_process_when_command_set():
 @pytest.mark.asyncio
 async def test_close_exits_client_and_terminates_process():
     mock_client = _make_mock_client()
-    mock_process = AsyncMock()
+    mock_process = MagicMock()
     mock_process.wait = AsyncMock()
 
     with (
