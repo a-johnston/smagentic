@@ -14,7 +14,7 @@ from smagentic.messages import (
 )
 from smagentic.providers import Provider
 from smagentic.tool import Tool
-from smagentic.toolbox import Toolbox, _make_toolbox_tools
+from smagentic.toolbox import Toolbox, make_toolbox_tools
 from smagentic.util import partition
 
 log = logging.getLogger(__name__)
@@ -29,6 +29,14 @@ class Agent(NamedMagicModel):
 
     _tool_map: dict[str, Tool] | None = None
 
+    async def get_all_tools(self, open_set: set[str], *extra_tools: Tool) -> list[Tool]:
+        return [
+            *self.tools,
+            *extra_tools,
+            *[t for tb in self.toolboxes if tb.name in open_set for t in await tb.get_tools()],
+            *make_toolbox_tools(self.toolboxes, open_set),
+        ]
+
     async def call(
         self, messages: list[Message], *extra_tools: Tool
     ) -> tuple[AssistantMessage, list[ToolResult]]:
@@ -39,13 +47,7 @@ class Agent(NamedMagicModel):
         open_set: set[str] = {tb.name for tb in self.toolboxes if tb.default_open}
 
         while True:
-            toolbox_tools = [
-                t for tb in self.toolboxes if tb.name in open_set for t in await tb.get_tools()
-            ]
-            management_tools = (
-                _make_toolbox_tools(self.toolboxes, open_set) if self.toolboxes else []
-            )
-            all_tools = self.tools + list(extra_tools) + toolbox_tools + management_tools
+            all_tools = await self.get_all_tools(open_set, *extra_tools)
             tool_map = {tool.name: tool for tool in all_tools}
             response = await self.provider.get_message(
                 system=self.system_prompt,

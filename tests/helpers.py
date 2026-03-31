@@ -3,41 +3,32 @@ from pydantic import Field, PrivateAttr, ValidationError
 from smagentic.magic import MagicModel
 from smagentic.messages import AssistantMessage, TextContent, ToolCall
 from smagentic.providers import Provider
-from smagentic.store import TaskStore
 
 
 def unpack_validation_error(exc: ValidationError) -> Exception:
     return exc.errors()[0]["ctx"]["error"]
 
 
-class MockTaskStore(TaskStore):
-    pass
-
-
 class MockProvider(Provider):
     name: str = Field(default="mock_provider")
     model: str = Field(default="mock_model")
     responses: list[AssistantMessage] = Field(default_factory=list)
+    tools_in_calls: list[list[str]] = Field(default_factory=list)
     _index: int = PrivateAttr(default=0)
 
     async def get_message(self, *, system, messages, tools) -> AssistantMessage:
         r = self.responses[self._index]
+        self.tools_in_calls.append([t.name for t in tools])
         self._index += 1
         return r
 
 
 def make_transition_response(to_state: str, msg: str, tool_id: str = "t1") -> AssistantMessage:
+    kwargs = {"to_state": to_state, "message": msg}
     return AssistantMessage(
         content=[
             TextContent(text="done"),
-            ToolCall(
-                id=tool_id,
-                name="transition",
-                kwargs={
-                    "to_state": to_state,
-                    "message": msg,
-                },
-            ),
+            ToolCall(id=tool_id, name="transition", kwargs=kwargs),
         ],
     )
 

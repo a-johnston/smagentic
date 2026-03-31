@@ -1,11 +1,11 @@
 from abc import abstractmethod
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from fnmatch import fnmatch
 
 from pydantic import Field
 
 from smagentic.magic import NamedMagicModel
-from smagentic.tool import Tool
+from smagentic.tool import Tool, tool
 from smagentic.util import partition
 
 
@@ -26,11 +26,15 @@ class CommonToolbox(Toolbox):
         return self.tools
 
 
-def _make_toolbox_tools(toolboxes: list[Toolbox], open_set: set[str]) -> list[Tool]:
-    """Create open_toolboxes and close_toolboxes management tools.
+def _match(toolboxes: list[Toolbox], names: list[str]) -> set[str]:
+    return {tb.name for tb in toolboxes if any(fnmatch(tb.name, p) for p in names)}
 
-    Both tools are closures over open_set so they mutate it in place when called.
-    Docstrings are generated dynamically from the current open/closed state.
+
+def make_toolbox_tools(toolboxes: list[Toolbox], open_set: set[str]) -> Iterator[Tool]:
+    """Given a list of toolboxes and a set of currently open toolboxes, generates an open_toolboxes
+    tool if there are any to open and a close_toolboxes tool if there are any to close.
+
+    Both tools capture open_set and mutate it when called.
     """
 
     opened, closed = partition(toolboxes, lambda toolbox: toolbox.name in open_set)
@@ -42,6 +46,7 @@ def _make_toolbox_tools(toolboxes: list[Toolbox], open_set: set[str]) -> list[To
         f.__doc__ = (f.__doc__ or "").format(opened=format_list(opened), closed=format_list(closed))
         return f
 
+    @tool
     @format_docstring
     async def open_toolboxes(names: list[str]) -> str:
         """Open toolboxes by name or glob pattern.
@@ -54,14 +59,11 @@ def _make_toolbox_tools(toolboxes: list[Toolbox], open_set: set[str]) -> list[To
         Returns:
             Confirmation of opened toolboxes.
         """
-        matched = [
-            tb.name
-            for tb in toolboxes
-            if tb.name not in open_set and any(fnmatch(tb.name, p) for p in names)
-        ]
+        matched = [name for name in _match(toolboxes, names) if name not in open_set]
         open_set.update(matched)
         return f"Opened: {matched}" if matched else "No matching closed toolboxes"
 
+    @tool
     @format_docstring
     async def close_toolboxes(names: list[str]) -> str:
         """Close toolboxes by name or glob pattern.
@@ -74,16 +76,11 @@ def _make_toolbox_tools(toolboxes: list[Toolbox], open_set: set[str]) -> list[To
         Returns:
             Confirmation of closed toolboxes.
         """
-        matched = [
-            tb.name
-            for tb in toolboxes
-            if tb.name in open_set and any(fnmatch(tb.name, p) for p in names)
-        ]
-        for name in matched:
-            open_set.discard(name)
+        matched = [name for name in _match(toolboxes, names) if name in open_set]
+        open_set.difference_update(matched)
         return f"Closed: {matched}" if matched else "No matching open toolboxes"
 
-    return [
-        Tool.from_function(open_toolboxes),
-        Tool.from_function(close_toolboxes),
-    ]
+    if closed:
+        yield open_toolboxes
+    if opened:
+        yield close_toolboxes
