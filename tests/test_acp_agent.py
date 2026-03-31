@@ -68,7 +68,7 @@ def test_format_messages_tool_message():
     call = ToolCall(id="t1", name="echo", kwargs={"text": "hi"})
     result = ToolResult(tool_call=call, result="hi")
     msgs = [ToolMessage(tool_results=[result])]
-    assert "Tool result (echo)" in _format_messages(msgs)
+    assert _format_messages(msgs) == "Tool result (echo): hi"
 
 
 def test_format_messages_skips_empty_assistant():
