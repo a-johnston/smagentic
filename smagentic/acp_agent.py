@@ -1,7 +1,9 @@
+import asyncio
 import json
 from collections.abc import Sequence
 from typing import Any
 
+from acp_sdk.client import Client
 from pydantic import Field, PrivateAttr, field_validator
 
 from smagentic.agent import Agent
@@ -92,6 +94,37 @@ class AcpAgent(Agent):
         if not v:
             raise ValueError("agent_name must not be empty")
         return v
+
+    async def _ensure_connected(self) -> None:
+        if self._session_client is not None:
+            return
+
+        if self.command:
+            self._process = await asyncio.create_subprocess_exec(
+                *self.command,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.sleep(1.0)
+
+        client = Client(base_url=self.url)
+        await client.__aenter__()
+        self._client = client
+        self._session_client = client.session()
+
+    async def close(self) -> None:
+        if self._client is not None:
+            await self._client.__aexit__(None, None, None)
+            self._client = None
+        self._session_client = None
+        if self._process is not None:
+            self._process.terminate()
+            try:
+                await asyncio.wait_for(self._process.wait(), timeout=5.0)
+            except TimeoutError:
+                self._process.kill()
+            self._process = None
+        self._messages_sent_count = 0
 
     async def call(
         self, messages: list[Message], *extra_tools: Tool
