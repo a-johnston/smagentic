@@ -168,7 +168,7 @@ def test_get_workflows_lists_configured_workflows(client: TestClient):
     workflows = resp.json()
     assert len(workflows) == 1
     assert workflows[0]["name"] == "simplewf"
-    assert "description" in workflows[0]
+    assert workflows[0]["description"] == ""
 
 
 def test_get_workflows_empty_when_none_configured(tmp_path: Path):
