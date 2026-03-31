@@ -19,7 +19,10 @@ The `host` subcommand does **not** delegate to `server.__main__.main()` (which w
 
 ## Commands
 
-All client commands accept a global `--url` flag (default: `http://localhost:8000`).
+All client commands accept a global `--url` flag. Resolved in priority order:
+1. `--url` flag
+2. `SMAGENTIC_URL` environment variable
+3. Default: `http://localhost:8000`
 
 | Subcommand | Positional args | Flags | API call |
 |---|---|---|---|
