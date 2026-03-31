@@ -1,17 +1,17 @@
 import argparse
 import os
-import sys  # noqa: F401
-from pathlib import Path  # noqa: F401
+import sys
+from pathlib import Path
 
-import niquests  # noqa: F401
-from rich import print_json  # noqa: F401
+import niquests
+from rich import print_json
 from rich.console import Console
-from rich.table import Table  # noqa: F401
+from rich.table import Table
 
-from smagentic.actions import Action, PendingAction  # noqa: F401
-from smagentic.server.app import create_app  # noqa: F401
-from smagentic.server.routes import SubmitTaskArgs  # noqa: F401
-from smagentic.task import InitialTaskStep, PendingTaskStep  # noqa: F401
+from smagentic.actions import Action, PendingAction
+from smagentic.server.app import create_app
+from smagentic.server.routes import SubmitTaskArgs
+from smagentic.task import InitialTaskStep, PendingTaskStep
 
 console = Console()
 err_console = Console(stderr=True)
@@ -140,7 +140,7 @@ def handle_run(args) -> None:
         headers={"content-type": "application/json"},
     )
     resp.raise_for_status()
-    print(f"task_id: {resp.json()['task_id']}")
+    console.print(f"task_id: {resp.json()['task_id']}")
 
 
 def handle_host(args) -> None:
