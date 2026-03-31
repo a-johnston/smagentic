@@ -348,3 +348,9 @@ async def test_call_includes_tool_preamble_in_input():
     call_input = mock_session.run_sync.call_args.args[0]
     assert "TOOL_CALL:" in call_input
     assert "transition" in call_input
+
+
+def test_acp_agent_exported_from_package():
+    from smagentic import AcpAgent as _AcpAgent  # noqa: PLC0415
+
+    assert _AcpAgent is AcpAgent
