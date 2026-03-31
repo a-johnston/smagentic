@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Annotated, cast
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -38,6 +38,11 @@ class TaskSummary(BaseModel):
     workflow_name: str
     status: str
     step: int
+
+
+class WorkflowSummary(BaseModel):
+    name: str
+    description: str
 
 
 class SubmitTaskArgs(MagicModel):
@@ -105,3 +110,18 @@ async def get_task(task_id: str, state: ConfiguredAppState) -> AnyAction:
     if action is None:
         raise HTTPException(status_code=404, detail=f"Task {task_id!r} not found")
     return cast(AnyAction, action)
+
+
+@router.get("/workflows")
+async def list_workflows(state: ConfiguredAppState) -> list[WorkflowSummary]:
+    return [
+        WorkflowSummary(name=w.name, description=w.description) for w in state.workflows.values()
+    ]
+
+
+@router.get("/workflows/{workflow_name}")
+async def get_workflow(workflow_name: str, state: ConfiguredAppState) -> dict[str, Any]:
+    workflow = state.workflows.get(workflow_name)
+    if workflow is None:
+        raise HTTPException(status_code=404, detail=f"Workflow {workflow_name!r} not found")
+    return workflow.model_dump()

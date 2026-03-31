@@ -162,6 +162,40 @@ async def test_server_requeues_interrupted_tasks(tmp_path: Path):
     assert action.task.exception is None
 
 
+def test_get_workflows_lists_configured_workflows(client: TestClient):
+    resp = client.get("/workflows")
+    assert resp.status_code == 200
+    workflows = resp.json()
+    assert len(workflows) == 1
+    assert workflows[0]["name"] == "simplewf"
+    assert "description" in workflows[0]
+
+
+def test_get_workflows_empty_when_none_configured(tmp_path: Path):
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text("workflows: {}\n")
+    app = create_app([cfg])
+    with TestClient(app) as c:
+        resp = c.get("/workflows")
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+def test_get_workflow_returns_full_dump(client: TestClient):
+    resp = client.get("/workflows/simplewf")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["name"] == "simplewf"
+    assert data["initial_state"] == "done"
+    assert "states" in data
+
+
+def test_get_workflow_not_found(client: TestClient):
+    resp = client.get("/workflows/nonexistent")
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "Workflow 'nonexistent' not found"
+
+
 def test_get_tasks_with_sqlite_store(tmp_path: Path):
     """Server wired with SqliteTaskStore persists tasks correctly."""
     db_path = tmp_path / "tasks.db"
