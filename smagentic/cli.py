@@ -108,7 +108,7 @@ def handle_reply(args) -> None:
                 if idx < 0 or idx >= len(transitions):
                     raise IndexError
                 transition = transitions[idx]
-            except ValueError, IndexError:
+            except (ValueError, IndexError):
                 err_console.print(f"[red]Invalid choice: {choice!r}[/red]")
                 sys.exit(1)
     elif transition not in transitions:
