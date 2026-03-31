@@ -44,7 +44,7 @@ async def test_method_state_error_with_error_state(tmp_path):
     result = await ms.execute(_make_task())
     assert result.state_name == "handle_error"
     assert result.previous.message == ""
-    assert str(result.previous.exception) == "ValueError('oops')"
+    assert "ValueError: oops" in str(result.previous.exception)
 
 
 @pytest.mark.asyncio
@@ -56,7 +56,7 @@ async def test_method_state_error_without_error_state_finishes(tmp_path):
     step = await state.execute(_make_task())
     assert isinstance(step, FinalizedTaskStep)
     assert step.state_name == "state"
-    assert step.exception == "RuntimeError('fatal')"
+    assert "RuntimeError: fatal" in str(step.exception)
 
 
 @pytest.mark.asyncio
@@ -181,7 +181,7 @@ async def test_smw_next_routes_method_state_error():
     assert isinstance(action, NextAction)
     assert action.task.state_name == "handle"
     assert action.task.previous.message == ""
-    assert action.task.previous.exception == "ValueError('bad')"
+    assert "ValueError: bad" in str(action.task.previous.exception)
     assert_magic_roundtrip(Action, action)
 
 

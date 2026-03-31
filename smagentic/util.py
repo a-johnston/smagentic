@@ -5,6 +5,7 @@ import re
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
+from traceback import format_exception
 from typing import Any
 from uuid import uuid4
 
@@ -33,9 +34,7 @@ def get_fqn(fn: Any) -> str:
 
 
 def format_exc(exc: BaseException | None) -> str | None:
-    # TODO: Format with traceback. Avoid storing the full exception so that state
-    # task is ser/deser friendly
-    return repr(exc) if exc else None
+    return "\n".join(format_exception(exc, limit=5)) if exc else None
 
 
 def partition[T](items: list[T], cond: Callable[[T], bool]) -> tuple[list[T], list[T]]:
