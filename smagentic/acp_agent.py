@@ -1,12 +1,55 @@
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import Field, PrivateAttr, field_validator
 
 from smagentic.agent import Agent
-from smagentic.messages import AssistantMessage, Message, ToolResult
+from smagentic.messages import (
+    AssistantMessage,
+    Message,
+    TextContent,
+    ToolMessage,
+    ToolResult,
+    UserMessage,
+)
 from smagentic.tool import Tool
 
 log = __import__("logging").getLogger(__name__)
+
+
+def _format_messages(messages: Sequence[Message], prefix: str = "") -> str:
+    parts: list[str] = []
+    if prefix:
+        parts.append(prefix)
+    for msg in messages:
+        if isinstance(msg, UserMessage):
+            parts.append(f"User: {msg.message}")
+        elif isinstance(msg, AssistantMessage):
+            texts = [c.text for c in msg.get_content(TextContent)]
+            if texts:
+                parts.append(f"Assistant: {' '.join(texts)}")
+        elif isinstance(msg, ToolMessage):
+            for r in msg.tool_results:
+                parts.append(f"Tool result ({r.tool_call.name}): {r.get_str_result()}")
+    return "\n\n".join(p for p in parts if p)
+
+
+def _build_tool_preamble(tools: Sequence[Tool]) -> str:
+    if not tools:
+        return ""
+    lines = [
+        "You have the following tools available. To invoke a tool, respond with exactly one line:",
+        'TOOL_CALL: tool_name({"param": "value"})',
+        "",
+        "Tools:",
+    ]
+    for t in tools:
+        params = ", ".join(
+            f"{pname}: {prop.get('type', 'any')}"
+            for pname, prop in t.parameters.get("properties", {}).items()
+        )
+        lines.append(f"- {t.name}({params}) — {t.description}")
+    return "\n".join(lines)
 
 
 class AcpAgent(Agent):
