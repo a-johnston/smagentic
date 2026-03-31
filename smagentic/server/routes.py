@@ -115,7 +115,8 @@ async def get_task(task_id: str, state: ConfiguredAppState) -> AnyAction:
 @router.get("/workflows")
 async def list_workflows(state: ConfiguredAppState) -> list[WorkflowSummary]:
     return [
-        WorkflowSummary(name=w.name, description=w.description) for w in state.workflows.values()
+        WorkflowSummary(name=w.name, description=w.description)
+        for w in sorted(state.workflows.values())
     ]
 
 

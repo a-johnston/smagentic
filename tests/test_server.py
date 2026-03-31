@@ -8,9 +8,10 @@ from httpx import Response
 
 from smagentic.actions import Action, NextAction, StopAction
 from smagentic.server.app import create_app
-from smagentic.server.routes import SubmitTaskArgs
+from smagentic.server.routes import SubmitTaskArgs, WorkflowSummary
 from smagentic.store import SqliteTaskStore
 from smagentic.task import InitialTaskStep, PendingTaskStep, TaskStep
+from smagentic.workflows import StateMachineWorkflow, Workflow
 
 HEADERS = {"content-type": "application/json"}
 DEFAULT_CONF = (
@@ -119,20 +120,21 @@ def test_get_task_not_found(client: TestClient):
     assert resp.status_code == 404
 
 
+def _poll_until_stop(client: TestClient, endpoint: str) -> StopAction:
+    for _ in range(20):
+        resp = client.get(endpoint)
+        action = Action.model_validate(resp.json())
+        if isinstance(action, StopAction):
+            return action
+        time.sleep(0.05)
+    pytest.fail("timed out waiting for task to complete")
+
+
 def test_get_task_completed(client: TestClient):
     step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
     assert _submit_task(client, step).status_code == 201
     # Poll until terminal (TerminalState resolves synchronously via the worker)
-    action: Action | None = None
-    for _ in range(20):
-        resp = client.get(f"/tasks/{step.task_id}")
-        action = Action.model_validate(resp.json())
-        if isinstance(action, StopAction):
-            break
-        time.sleep(0.05)
-    else:
-        pytest.fail("timed out waiting for task to complete")
-
+    action = _poll_until_stop(client, f"/tasks/{step.task_id}")
     assert action.task.state_name == "done"
     assert action.task.previous.message == "hello"
     assert action.task.exception is None
@@ -149,33 +151,23 @@ async def test_server_requeues_interrupted_tasks(tmp_path: Path):
     cfg = _write_tmp_config(tmp_path / "cfg.yaml")
     app = create_app([cfg], db_path=db_path)
     with TestClient(app) as client:
-        action: Action | None = None
-        for _ in range(20):
-            resp = client.get(f"/tasks/{pending.task_id}")
-            action = Action.model_validate(resp.json())
-            if isinstance(action, StopAction):
-                break
-            time.sleep(0.05)
-        else:
-            pytest.fail("timed out waiting for requeued task to complete")
-    assert isinstance(action, StopAction)
+        action = _poll_until_stop(client, f"/tasks/{pending.task_id}")
+    assert action.task.state_name == "done"
+    assert action.task.previous.message == "hello"
     assert action.task.exception is None
 
 
 def test_get_workflows_lists_configured_workflows(client: TestClient):
     resp = client.get("/workflows")
     assert resp.status_code == 200
-    workflows = resp.json()
-    assert len(workflows) == 1
-    assert workflows[0]["name"] == "simplewf"
-    assert workflows[0]["description"] == ""
+    workflows = [WorkflowSummary.model_validate(x) for x in resp.json()]
+    assert workflows == [WorkflowSummary(name="simplewf", description="")]
 
 
 def test_get_workflows_empty_when_none_configured(tmp_path: Path):
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text("workflows: {}\n")
-    app = create_app([cfg])
-    with TestClient(app) as c:
+    with TestClient(create_app([cfg])) as c:
         resp = c.get("/workflows")
     assert resp.status_code == 200
     assert resp.json() == []
@@ -184,10 +176,11 @@ def test_get_workflows_empty_when_none_configured(tmp_path: Path):
 def test_get_workflow_returns_full_dump(client: TestClient):
     resp = client.get("/workflows/simplewf")
     assert resp.status_code == 200
-    data = resp.json()
-    assert data["name"] == "simplewf"
-    assert data["initial_state"] == "done"
-    assert "states" in data
+    wf = Workflow.model_validate(resp.json())
+    assert isinstance(wf, StateMachineWorkflow)
+    assert wf.name == "simplewf"
+    assert wf.initial_state == "done"
+    assert "done" in wf.states
 
 
 def test_get_workflow_not_found(client: TestClient):
