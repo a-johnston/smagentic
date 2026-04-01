@@ -1,8 +1,4 @@
-import asyncio
-from collections.abc import Callable, Iterator
-from functools import partial
-from unittest.mock import AsyncMock, MagicMock, patch
-
+# tests/test_acp_agent.py
 import pytest
 from pydantic import ValidationError
 
@@ -21,35 +17,25 @@ from smagentic.messages import (
     ToolResult,
     UserMessage,
 )
+from smagentic.session import Session
 from smagentic.tool import Tool
 
+from .helpers import FakeTransport
 
-def test_acp_agent_requires_agent_name():
+# --- Construction ---
+
+
+def test_acp_agent_requires_name():
     with pytest.raises(ValidationError):
-        AcpAgent()
-
-
-def test_acp_agent_constructs_with_url():
-    agent = AcpAgent(name="a", acp_agent_name="my-agent", url="http://localhost:8000")
-    assert agent.acp_agent_name == "my-agent"
-    assert agent.url == "http://localhost:8000"
-    assert agent.command is None
-
-
-def test_acp_agent_defaults_acp_agent_name_to_name():
-    agent = AcpAgent(name="my-agent")
-    assert agent.acp_agent_name == "my-agent"
-
-
-def test_acp_agent_constructs_with_command():
-    agent = AcpAgent(name="a", acp_agent_name="my-agent", command=["python", "agent.py"])
-    assert agent.command == ["python", "agent.py"]
-    assert agent.url == "http://localhost:8000"  # default
+        AcpAgent(transport=FakeTransport())
 
 
 def test_acp_agent_type_discriminator():
-    dump = AcpAgent(name="a").model_dump()
-    assert dump["type"] == "acp"
+    agent = AcpAgent(name="a", transport=FakeTransport())
+    assert agent.model_dump()["type"] == "acp"
+
+
+# --- Message formatting helpers (unchanged behaviour) ---
 
 
 def _make_transition_tool() -> Tool:
@@ -133,163 +119,38 @@ def test_parse_tool_call_nested_args():
     assert result == ("foo", {"a": {"b": 1}})
 
 
-def _make_mock_client(session_client=None):
-    """Returns a mock acp_sdk Client with async lifecycle methods."""
-    mock_client = MagicMock()
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-    mock_client.session = MagicMock(return_value=session_client or MagicMock())
-    return mock_client
-
-
-@pytest.fixture
-def patch_client() -> Iterator[Callable[[], MagicMock]]:
-    mock_client = _make_mock_client()
-    yield partial(patch, "smagentic.agents.acp.Client", return_value=mock_client)
-
-
-async def test_ensure_connected_creates_client_and_session(patch_client: MagicMock):
-    with patch_client() as MockClient:
-        agent = AcpAgent(name="a", acp_agent_name="bot", url="http://localhost:9000")
-        await agent._ensure_connected()
-
-    MockClient.assert_called_once_with(base_url="http://localhost:9000")
-    MockClient.return_value.__aenter__.assert_awaited_once()
-    MockClient.return_value.session.assert_called_once()
-    assert agent._session_client is not None
-
-
-async def test_ensure_connected_is_idempotent(patch_client: MagicMock):
-    with patch_client() as MockClient:
-        agent = AcpAgent(name="a")
-        await agent._ensure_connected()
-        await agent._ensure_connected()  # second call
-
-    assert MockClient.return_value.__aenter__.await_count == 1  # only called once
-
-
-def _make_mock_writer() -> MagicMock:
-    writer = MagicMock()
-    writer.close = MagicMock()
-    writer.wait_closed = AsyncMock()
-    return writer
-
-
-async def test_ensure_connected_spawns_process_when_command_set(patch_client):
-    mock_process = MagicMock()
-    mock_writer = _make_mock_writer()
-
-    with (
-        patch_client(),
-        patch("asyncio.create_subprocess_exec", return_value=mock_process) as mock_spawn,
-        patch(
-            "asyncio.open_connection",
-            new_callable=AsyncMock,
-            return_value=(MagicMock(), mock_writer),
-        ),
-    ):
-        agent = AcpAgent(name="a", acp_agent_name="bot", command=["python", "agent.py"])
-        await agent._ensure_connected()
-
-    mock_spawn.assert_called_once_with(
-        "python",
-        "agent.py",
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    assert agent._process is mock_process
-
-
-async def test_close_exits_client_and_terminates_process(patch_client):
-    mock_process = MagicMock()
-    mock_process.wait = AsyncMock()
-    mock_writer = _make_mock_writer()
-
-    with (
-        patch_client() as MockClient,
-        patch("asyncio.create_subprocess_exec", return_value=mock_process),
-        patch(
-            "asyncio.open_connection",
-            new_callable=AsyncMock,
-            return_value=(MagicMock(), mock_writer),
-        ),
-    ):
-        agent = AcpAgent(name="a", acp_agent_name="bot", command=["python", "agent.py"])
-        await agent._ensure_connected()
-        await agent.close()
-
-    MockClient.return_value.__aexit__.assert_awaited_once_with(None, None, None)
-    mock_process.terminate.assert_called_once()
-    assert agent._client is None
-    assert agent._session_client is None
-    assert agent._process is None
-
-
-async def test_close_without_process_is_safe(patch_client):
-    with patch_client() as MockClient:
-        agent = AcpAgent(name="a", acp_agent_name="bot", url="http://localhost:8000")
-        await agent._ensure_connected()
-        await agent.close()
-
-    MockClient.return_value.__aexit__.assert_awaited_once()
-    # No exception raised
-
-
-async def test_wait_for_server_raises_timeout_when_server_unavailable():
-    agent = AcpAgent(name="a", startup_timeout=0.1)
-    with (
-        patch("asyncio.open_connection", side_effect=OSError("refused")),
-        pytest.raises(TimeoutError, match="did not become ready"),
-    ):
-        await agent._wait_for_server()
-
-
-def _make_acp_run(text: str) -> MagicMock:
-    """Build a mock acp Run with a single text output."""
-    mock_output = MagicMock()
-    mock_output.__str__ = lambda self: text
-    mock_run = MagicMock()
-    mock_run.output = [mock_output]
-    mock_run.raise_for_status = MagicMock()
-    return mock_run
-
-
-def _make_agent_with_mock_session(mock_session_client) -> AcpAgent:
-    """Create an AcpAgent whose _session_client is pre-set (skips _ensure_connected)."""
-    agent = AcpAgent(name="bot")
-    agent._session_client = mock_session_client
-    return agent
+# --- call() behaviour ---
 
 
 async def test_call_no_tool_call_returns_message_and_empty_list():
-    mock_run = _make_acp_run("Hello, I am an ACP agent.")
-    mock_session = MagicMock()
-    mock_session.run_sync = AsyncMock(return_value=mock_run)
-
-    agent = _make_agent_with_mock_session(mock_session)
+    transport = FakeTransport(responses=["Hello, I am an ACP agent."])
+    agent = AcpAgent(name="bot", transport=transport)
     messages: list[Message] = [UserMessage(message="Hi")]
+    session = Session()
 
-    response, results = await agent.call(messages)
+    response, results = await agent.call(messages, session=session)
 
     assert isinstance(response, AssistantMessage)
     assert results == []
     assert len(messages) == 2  # UserMessage + AssistantMessage appended
+    assert session.messages_sent_count == 2
 
 
 async def test_call_tool_call_returns_tool_result():
-    mock_run = _make_acp_run('Transitioning.\nTOOL_CALL: transition({"state": "done"})')
-    mock_session = MagicMock()
-    mock_session.run_sync = AsyncMock(return_value=mock_run)
+    transport = FakeTransport(
+        responses=['Transitioning.\nTOOL_CALL: transition({"state": "done"})']
+    )
 
     def transition(state: str) -> str:
         return state
 
     transition_tool = Tool.from_function(transition, return_to_workflow=True)
 
-    agent = _make_agent_with_mock_session(mock_session)
-    messages = [UserMessage(message="proceed")]
+    agent = AcpAgent(name="bot", transport=transport)
+    messages: list[Message] = [UserMessage(message="proceed")]
+    session = Session()
 
-    response, results = await agent.call(messages, transition_tool)  # type: ignore
+    response, results = await agent.call(messages, transition_tool, session=session)
 
     assert len(results) == 1
     assert results[0].return_to_workflow is True
@@ -298,63 +159,68 @@ async def test_call_tool_call_returns_tool_result():
 
 
 async def test_call_unknown_tool_returns_error_result():
-    mock_run = _make_acp_run('TOOL_CALL: nonexistent({"x": 1})')
-    mock_session = MagicMock()
-    mock_session.run_sync = AsyncMock(return_value=mock_run)
+    transport = FakeTransport(responses=['TOOL_CALL: nonexistent({"x": 1})'])
+    agent = AcpAgent(name="bot", transport=transport)
+    messages: list[Message] = [UserMessage(message="go")]
+    session = Session()
 
-    agent = _make_agent_with_mock_session(mock_session)
-    messages = [UserMessage(message="go")]
-
-    response, results = await agent.call(messages)  # type: ignore
+    response, results = await agent.call(messages, session=session)
 
     assert len(results) == 1
     assert results[0].is_error is True
     assert "nonexistent" in results[0].result
 
 
-async def test_call_resets_session_on_error():
-    mock_session = MagicMock()
-    mock_session.run_sync = AsyncMock(side_effect=RuntimeError("connection reset"))
+class _ErrorTransport(FakeTransport, key="error"):
+    """FakeTransport that always raises RuntimeError on run()."""
 
-    agent = _make_agent_with_mock_session(mock_session)
-    messages = [UserMessage(message="hi")]
+    error_msg: str = "kaboom"
 
-    response, results = await agent.call(messages)  # type: ignore
+    async def run(self, input: str, session: Session) -> str:
+        raise RuntimeError(self.error_msg)
 
-    assert agent._session_client is None  # reset for next call
-    assert agent._client is None
-    assert isinstance(response, AssistantMessage)
+
+async def test_call_transport_error_returns_error_message():
+    transport = _ErrorTransport(error_msg="kaboom")
+    agent = AcpAgent(name="bot", transport=transport)
+
+    response, results = await agent.call([UserMessage(message="hi")], session=Session())
+
+    assert results == []
+    assert "ACP error" in next((c.text for c in response.get_content(TextContent)), "")
+
+
+async def test_call_transport_error_does_not_increment_messages_sent():
+    transport = _ErrorTransport(error_msg="fail")
+    agent = AcpAgent(name="bot", transport=transport)
+    session = Session()
+
+    await agent.call([UserMessage(message="hi")], session=session)
+
+    assert session.messages_sent_count == 0  # not incremented on error
 
 
 async def test_call_sends_only_new_messages_on_second_call():
-    """Messages already sent in a previous call are not resent in the next call."""
-    mock_run_1 = _make_acp_run("First response.")
-    mock_run_2 = _make_acp_run("Second response.")
-    mock_session = MagicMock()
-    mock_session.run_sync = AsyncMock(side_effect=[mock_run_1, mock_run_2])
+    """Messages already sent are not re-sent; only new messages go to transport."""
+    transport = FakeTransport(responses=["First response.", "Second response."])
+    agent = AcpAgent(name="bot", transport=transport)
+    session = Session()
+    messages: list[Message] = [UserMessage(message="first")]
 
-    agent = _make_agent_with_mock_session(mock_session)
-    messages = [UserMessage(message="first")]
+    await agent.call(messages, session=session)
+    first_input, _ = transport._calls[0]
+    assert "first" in first_input
 
-    # First call
-    await agent.call(messages)  # type: ignore
-    first_call_input = mock_session.run_sync.call_args_list[0].args[0]
-    assert "first" in first_call_input
-
-    # Second call with a new message appended
     messages.append(UserMessage(message="second"))
-    await agent.call(messages)  # type: ignore
-    second_call_input = mock_session.run_sync.call_args_list[1].args[0]
+    await agent.call(messages, session=session)
+    second_input, _ = transport._calls[1]
 
-    # Only the new message should be in the second input
-    assert "second" in second_call_input
-    assert "first" not in second_call_input
+    assert "second" in second_input
+    assert "first" not in second_input
 
 
 async def test_call_includes_tool_preamble_in_input():
-    mock_run = _make_acp_run("No tool needed.")
-    mock_session = MagicMock()
-    mock_session.run_sync = AsyncMock(return_value=mock_run)
+    transport = FakeTransport(responses=["No tool needed."])
 
     def transition(state: str) -> str:
         """Transition workflow."""
@@ -362,37 +228,25 @@ async def test_call_includes_tool_preamble_in_input():
 
     transition_tool = Tool.from_function(transition, return_to_workflow=True)
 
-    agent = _make_agent_with_mock_session(mock_session)
-    messages = [UserMessage(message="go")]
-    await agent.call(messages, transition_tool)  # type: ignore
+    agent = AcpAgent(name="bot", transport=transport)
+    messages: list[Message] = [UserMessage(message="go")]
+    await agent.call(messages, transition_tool, session=Session())
 
-    call_input = mock_session.run_sync.call_args.args[0]
+    call_input, _ = transport._calls[0]
     assert "TOOL_CALL:" in call_input
     assert "transition" in call_input
 
 
-async def test_call_connection_error_returns_error_message():
-    agent = AcpAgent(name="a", acp_agent_name="bot", url="http://localhost:19999")
-    # Patch _ensure_connected to raise immediately
-    with patch.object(agent, "_ensure_connected", side_effect=OSError("refused")):
-        response, results = await agent.call([UserMessage(message="hi")])
-
-    assert results == []
-    assert "Error connecting" in next((c.text for c in response.get_content(TextContent)), "")
-
-
 async def test_call_tool_execution_error_returns_error_result():
-    mock_run = _make_acp_run('TOOL_CALL: boom({"x": 1})')
-    mock_session = MagicMock()
-    mock_session.run_sync = AsyncMock(return_value=mock_run)
+    transport = FakeTransport(responses=['TOOL_CALL: boom({"x": 1})'])
 
     def boom(x: int) -> str:
         raise ValueError("kaboom")
 
     boom_tool = Tool.from_function(boom, return_to_workflow=True)
 
-    agent = _make_agent_with_mock_session(mock_session)
-    response, results = await agent.call([UserMessage(message="go")], boom_tool)
+    agent = AcpAgent(name="bot", transport=transport)
+    response, results = await agent.call([UserMessage(message="go")], boom_tool, session=Session())
 
     assert len(results) == 1
     assert results[0].is_error is True
@@ -400,30 +254,36 @@ async def test_call_tool_execution_error_returns_error_result():
 
 
 async def test_call_non_workflow_tool_continues_loop():
-    """A tool without return_to_workflow causes a second ACP call with the tool result."""
-    mock_run_1 = _make_acp_run('TOOL_CALL: lookup({"key": "foo"})')
-    mock_run_2 = _make_acp_run("The value is bar.")
-    mock_session = MagicMock()
-    mock_session.run_sync = AsyncMock(side_effect=[mock_run_1, mock_run_2])
+    """A tool without return_to_workflow causes a second transport.run() call."""
+    transport = FakeTransport(
+        responses=[
+            'TOOL_CALL: lookup({"key": "foo"})',
+            "The value is bar.",
+        ]
+    )
 
     def lookup(key: str) -> str:
         return "bar"
 
     lookup_tool = Tool.from_function(lookup, return_to_workflow=False)
 
-    agent = _make_agent_with_mock_session(mock_session)
-    messages = [UserMessage(message="what is foo?")]
+    agent = AcpAgent(name="bot", transport=transport)
+    messages: list[Message] = [UserMessage(message="what is foo?")]
 
-    response, results = await agent.call(messages, lookup_tool)  # type: ignore
+    response, results = await agent.call(messages, lookup_tool, session=Session())
 
-    # Two ACP calls were made
-    assert mock_session.run_sync.await_count == 2
-    # Final response has no tool call
+    assert len(transport._calls) == 2
     assert results == []
     assert "bar" in next((c.text for c in response.get_content(TextContent)), "")
-    # Tool result was included in the second ACP input
-    second_input = mock_session.run_sync.call_args_list[1].args[0]
+    second_input, _ = transport._calls[1]
     assert "Tool result (lookup)" in second_input
+
+
+async def test_close_delegates_to_transport():
+    transport = FakeTransport()
+    agent = AcpAgent(name="bot", transport=transport)
+    await agent.close()
+    assert transport._closed is True
 
 
 def test_acp_agent_exported_from_package():

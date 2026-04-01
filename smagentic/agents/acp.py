@@ -1,14 +1,14 @@
+# smagentic/agents/acp.py
 import asyncio
 import inspect
 import json
 from collections.abc import Sequence
 from typing import Any, Self
-from urllib.parse import urlparse
 
-from acp_sdk.client import Client
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import model_validator
 
 from smagentic.agents.agent import Agent
+from smagentic.agents.transport import AcpTransport
 from smagentic.messages import (
     AssistantMessage,
     Message,
@@ -82,122 +82,39 @@ def _parse_tool_call_line(text: str) -> tuple[str, dict[str, Any]] | None:
 
 
 class AcpAgent(Agent):
-    url: str = Field(default="http://localhost:8000")
-    acp_agent_name: str = Field(default="")
-    command: list[str] | None = Field(default=None)
-    startup_timeout: float = Field(default=30.0)
-    # TODO: acp-sdk Session does not currently accept metadata; this field is reserved
-    # for future use when the protocol adds metadata support.
-    session_metadata: dict[str, Any] = Field(default_factory=dict)
-
-    _client: Any | None = PrivateAttr(default=None)
-    _session_client: Any | None = PrivateAttr(default=None)
-    _process: Any | None = PrivateAttr(default=None)
-    _messages_sent_count: int = PrivateAttr(default=0)
+    transport: AcpTransport
 
     @model_validator(mode="after")
-    def _resolve_acp_agent_name(self) -> Self:
-        if not self.acp_agent_name:
-            if not self.name:
-                raise ValueError("Either 'name' or 'acp_agent_name' must be provided")
-            self.acp_agent_name = self.name
+    def _require_name(self) -> Self:
+        if not self.name:
+            raise ValueError("AcpAgent requires a non-empty 'name'")
         return self
 
-    async def _wait_for_server(self) -> None:
-        parsed = urlparse(self.url)
-        host = parsed.hostname or "localhost"
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.startup_timeout
-        delay = 0.25
-        last_exc: Exception | None = None
-        while True:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                break
-            try:
-                _, writer = await asyncio.wait_for(
-                    asyncio.open_connection(host, port),
-                    timeout=min(2.0, remaining),
-                )
-                writer.close()
-                await writer.wait_closed()
-                return
-            except (TimeoutError, OSError) as exc:
-                last_exc = exc
-                sleep_for = min(delay, deadline - loop.time())
-                if sleep_for <= 0:
-                    break
-                await asyncio.sleep(sleep_for)
-                delay = min(delay * 2, 5.0)
-        raise TimeoutError(
-            f"ACP server at {self.url!r} did not become ready within {self.startup_timeout}s"
-        ) from last_exc
-
-    async def _ensure_connected(self) -> None:
-        if self._session_client is not None:
-            return
-
-        if self.command:
-            self._process = await asyncio.create_subprocess_exec(
-                *self.command,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            await self._wait_for_server()
-
-        client = Client(base_url=self.url)
-        await client.__aenter__()
-        self._client = client
-        self._session_client = client.session()
-
     async def close(self) -> None:
-        if self._client is not None:
-            await self._client.__aexit__(None, None, None)
-            self._client = None
-        self._session_client = None
-        if self._process is not None:
-            self._process.terminate()
-            try:
-                await asyncio.wait_for(self._process.wait(), timeout=5.0)
-            except TimeoutError:
-                self._process.kill()
-            self._process = None
-        self._messages_sent_count = 0
+        await self.transport.close()
 
     async def call(
         self, messages: list[Message], *extra_tools: Tool, session: Session | None = None
     ) -> tuple[AssistantMessage, list[ToolResult]]:
-        try:
-            await self._ensure_connected()
-        except Exception as exc:
-            log.exception("Failed to connect to ACP agent")
-            return AssistantMessage(content=[TextContent(text=f"Error connecting: {exc}")]), []
-
+        _session = session or Session()
         all_tools = list(extra_tools)
         tool_map = {t.name: t for t in all_tools}
 
         while True:
             prefix_parts = [p for p in [self.system_prompt, _build_tool_preamble(all_tools)] if p]
             prefix = "\n\n".join(prefix_parts)
-            new_messages = messages[self._messages_sent_count :]
+            new_messages = messages[_session.messages_sent_count :]
             run_input = _format_messages(new_messages, prefix=prefix)
 
             try:
-                assert self._session_client is not None
-                run = await self._session_client.run_sync(run_input, agent=self.acp_agent_name)
-                run.raise_for_status()
+                response_text = await self.transport.run(run_input, _session)
             except Exception as exc:
-                log.exception("ACP run failed; resetting session")
-                self._session_client = None
-                self._client = None
-                self._messages_sent_count = 0
+                log.exception("ACP transport run failed")
                 return AssistantMessage(content=[TextContent(text=f"ACP error: {exc}")]), []
 
-            response_text = str(run.output[0]) if run.output else ""
             response = AssistantMessage(content=[TextContent(text=response_text)])
             messages.append(response)
-            self._messages_sent_count = len(messages)
+            _session.messages_sent_count = len(messages)
 
             parsed = _parse_tool_call_line(response_text)
             if parsed is None:
@@ -205,7 +122,7 @@ class AcpAgent(Agent):
 
             name, kwargs = parsed
             tool = tool_map.get(name)
-            call_id = f"acp-{self._messages_sent_count}"
+            call_id = f"acp-{_session.messages_sent_count}"
 
             if tool is None:
                 error_result = ToolResult(
@@ -238,4 +155,4 @@ class AcpAgent(Agent):
                 return response, [tool_result]
 
             messages.append(ToolMessage(tool_results=[tool_result]))
-            # _messages_sent_count not updated here — ToolMessage is sent on next iteration
+            # _session.messages_sent_count not updated here — ToolMessage is sent on next iteration
