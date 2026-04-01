@@ -18,6 +18,7 @@ from smagentic.messages import (
     ToolResult,
     UserMessage,
 )
+from smagentic.session import Session
 from smagentic.tool import Tool
 
 log = __import__("logging").getLogger(__name__)
@@ -165,7 +166,7 @@ class AcpAgent(Agent):
         self._messages_sent_count = 0
 
     async def call(
-        self, messages: list[Message], *extra_tools: Tool
+        self, messages: list[Message], *extra_tools: Tool, session: Session | None = None
     ) -> tuple[AssistantMessage, list[ToolResult]]:
         try:
             await self._ensure_connected()
