@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, ClassVar
 
-from smagentic.agent import Agent
+from smagentic.agents import Agent
 from smagentic.messages import Message, UserMessage
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.tool import Tool

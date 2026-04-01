@@ -1,7 +1,7 @@
 import pytest
 
 from smagentic.actions import Action, NextAction, PendingAction
-from smagentic.agent import CommonAgent
+from smagentic.agents import CommonAgent
 from smagentic.messages import (
     AssistantMessage,
     TextContent,
@@ -23,7 +23,6 @@ def _make_task() -> PendingTaskStep:
     return InitialTaskStep.create("test", "").next_task("state")
 
 
-@pytest.mark.asyncio
 async def test_method_state_success():
     def foo():
         return "result!"
@@ -35,7 +34,6 @@ async def test_method_state_success():
     assert result.previous.exception is None
 
 
-@pytest.mark.asyncio
 async def test_method_state_error_with_error_state(tmp_path):
     def boom():
         raise ValueError("oops")
@@ -47,7 +45,6 @@ async def test_method_state_error_with_error_state(tmp_path):
     assert "ValueError: oops" in str(result.previous.exception)
 
 
-@pytest.mark.asyncio
 async def test_method_state_error_without_error_state_finishes(tmp_path):
     def boom():
         raise RuntimeError("fatal")
@@ -59,7 +56,6 @@ async def test_method_state_error_without_error_state_finishes(tmp_path):
     assert "RuntimeError: fatal" in str(step.exception)
 
 
-@pytest.mark.asyncio
 async def test_agent_state_returns_state_result_on_transition(tmp_path):
     provider = MockProvider(responses=[make_transition_response("done", "finished")])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
@@ -71,7 +67,6 @@ async def test_agent_state_returns_state_result_on_transition(tmp_path):
     assert result.previous.exception is None
 
 
-@pytest.mark.asyncio
 async def test_agent_state_raises_on_hint_limit(tmp_path):
     # Provider always returns a text-only response (no tool calls, no transition)
     text_response = AssistantMessage(content=[TextContent(text="thinking...")])

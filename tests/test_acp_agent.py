@@ -1,10 +1,12 @@
 import asyncio
+from collections.abc import Callable, Iterator
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
 
-from smagentic.acp_agent import (
+from smagentic.agents.acp import (
     AcpAgent,
     _build_tool_preamble,
     _format_messages,
@@ -12,6 +14,7 @@ from smagentic.acp_agent import (
 )
 from smagentic.messages import (
     AssistantMessage,
+    Message,
     TextContent,
     ToolCall,
     ToolMessage,
@@ -139,30 +142,30 @@ def _make_mock_client(session_client=None):
     return mock_client
 
 
-@pytest.mark.asyncio
-async def test_ensure_connected_creates_client_and_session():
+@pytest.fixture
+def patch_client() -> Iterator[Callable[[], MagicMock]]:
     mock_client = _make_mock_client()
+    yield partial(patch, "smagentic.agents.acp.Client", return_value=mock_client)
 
-    with patch("smagentic.acp_agent.Client", return_value=mock_client) as MockClient:
+
+async def test_ensure_connected_creates_client_and_session(patch_client: MagicMock):
+    with patch_client() as MockClient:
         agent = AcpAgent(name="a", acp_agent_name="bot", url="http://localhost:9000")
         await agent._ensure_connected()
 
     MockClient.assert_called_once_with(base_url="http://localhost:9000")
-    mock_client.__aenter__.assert_awaited_once()
-    mock_client.session.assert_called_once()
+    MockClient.return_value.__aenter__.assert_awaited_once()
+    MockClient.return_value.session.assert_called_once()
     assert agent._session_client is not None
 
 
-@pytest.mark.asyncio
-async def test_ensure_connected_is_idempotent():
-    mock_client = _make_mock_client()
-
-    with patch("smagentic.acp_agent.Client", return_value=mock_client):
+async def test_ensure_connected_is_idempotent(patch_client: MagicMock):
+    with patch_client() as MockClient:
         agent = AcpAgent(name="a")
         await agent._ensure_connected()
         await agent._ensure_connected()  # second call
 
-    assert mock_client.__aenter__.await_count == 1  # only called once
+    assert MockClient.return_value.__aenter__.await_count == 1  # only called once
 
 
 def _make_mock_writer() -> MagicMock:
@@ -172,14 +175,12 @@ def _make_mock_writer() -> MagicMock:
     return writer
 
 
-@pytest.mark.asyncio
-async def test_ensure_connected_spawns_process_when_command_set():
-    mock_client = _make_mock_client()
+async def test_ensure_connected_spawns_process_when_command_set(patch_client):
     mock_process = MagicMock()
     mock_writer = _make_mock_writer()
 
     with (
-        patch("smagentic.acp_agent.Client", return_value=mock_client),
+        patch_client(),
         patch("asyncio.create_subprocess_exec", return_value=mock_process) as mock_spawn,
         patch(
             "asyncio.open_connection",
@@ -199,15 +200,13 @@ async def test_ensure_connected_spawns_process_when_command_set():
     assert agent._process is mock_process
 
 
-@pytest.mark.asyncio
-async def test_close_exits_client_and_terminates_process():
-    mock_client = _make_mock_client()
+async def test_close_exits_client_and_terminates_process(patch_client):
     mock_process = MagicMock()
     mock_process.wait = AsyncMock()
     mock_writer = _make_mock_writer()
 
     with (
-        patch("smagentic.acp_agent.Client", return_value=mock_client),
+        patch_client() as MockClient,
         patch("asyncio.create_subprocess_exec", return_value=mock_process),
         patch(
             "asyncio.open_connection",
@@ -219,27 +218,23 @@ async def test_close_exits_client_and_terminates_process():
         await agent._ensure_connected()
         await agent.close()
 
-    mock_client.__aexit__.assert_awaited_once_with(None, None, None)
+    MockClient.return_value.__aexit__.assert_awaited_once_with(None, None, None)
     mock_process.terminate.assert_called_once()
     assert agent._client is None
     assert agent._session_client is None
     assert agent._process is None
 
 
-@pytest.mark.asyncio
-async def test_close_without_process_is_safe():
-    mock_client = _make_mock_client()
-
-    with patch("smagentic.acp_agent.Client", return_value=mock_client):
+async def test_close_without_process_is_safe(patch_client):
+    with patch_client() as MockClient:
         agent = AcpAgent(name="a", acp_agent_name="bot", url="http://localhost:8000")
         await agent._ensure_connected()
         await agent.close()
 
-    mock_client.__aexit__.assert_awaited_once()
+    MockClient.return_value.__aexit__.assert_awaited_once()
     # No exception raised
 
 
-@pytest.mark.asyncio
 async def test_wait_for_server_raises_timeout_when_server_unavailable():
     agent = AcpAgent(name="a", startup_timeout=0.1)
     with (
@@ -266,23 +261,21 @@ def _make_agent_with_mock_session(mock_session_client) -> AcpAgent:
     return agent
 
 
-@pytest.mark.asyncio
 async def test_call_no_tool_call_returns_message_and_empty_list():
     mock_run = _make_acp_run("Hello, I am an ACP agent.")
     mock_session = MagicMock()
     mock_session.run_sync = AsyncMock(return_value=mock_run)
 
     agent = _make_agent_with_mock_session(mock_session)
-    messages = [UserMessage(message="Hi")]
+    messages: list[Message] = [UserMessage(message="Hi")]
 
-    response, results = await agent.call(messages)  # type: ignore
+    response, results = await agent.call(messages)
 
     assert isinstance(response, AssistantMessage)
     assert results == []
     assert len(messages) == 2  # UserMessage + AssistantMessage appended
 
 
-@pytest.mark.asyncio
 async def test_call_tool_call_returns_tool_result():
     mock_run = _make_acp_run('Transitioning.\nTOOL_CALL: transition({"state": "done"})')
     mock_session = MagicMock()
@@ -304,7 +297,6 @@ async def test_call_tool_call_returns_tool_result():
     assert results[0].tool_call.kwargs == {"state": "done"}
 
 
-@pytest.mark.asyncio
 async def test_call_unknown_tool_returns_error_result():
     mock_run = _make_acp_run('TOOL_CALL: nonexistent({"x": 1})')
     mock_session = MagicMock()
@@ -320,7 +312,6 @@ async def test_call_unknown_tool_returns_error_result():
     assert "nonexistent" in results[0].result
 
 
-@pytest.mark.asyncio
 async def test_call_resets_session_on_error():
     mock_session = MagicMock()
     mock_session.run_sync = AsyncMock(side_effect=RuntimeError("connection reset"))
@@ -335,7 +326,6 @@ async def test_call_resets_session_on_error():
     assert isinstance(response, AssistantMessage)
 
 
-@pytest.mark.asyncio
 async def test_call_sends_only_new_messages_on_second_call():
     """Messages already sent in a previous call are not resent in the next call."""
     mock_run_1 = _make_acp_run("First response.")
@@ -361,7 +351,6 @@ async def test_call_sends_only_new_messages_on_second_call():
     assert "first" not in second_call_input
 
 
-@pytest.mark.asyncio
 async def test_call_includes_tool_preamble_in_input():
     mock_run = _make_acp_run("No tool needed.")
     mock_session = MagicMock()
@@ -382,18 +371,16 @@ async def test_call_includes_tool_preamble_in_input():
     assert "transition" in call_input
 
 
-@pytest.mark.asyncio
 async def test_call_connection_error_returns_error_message():
     agent = AcpAgent(name="a", acp_agent_name="bot", url="http://localhost:19999")
     # Patch _ensure_connected to raise immediately
     with patch.object(agent, "_ensure_connected", side_effect=OSError("refused")):
-        response, results = await agent.call([UserMessage(message="hi")])  # type: ignore
+        response, results = await agent.call([UserMessage(message="hi")])
 
     assert results == []
     assert "Error connecting" in next((c.text for c in response.get_content(TextContent)), "")
 
 
-@pytest.mark.asyncio
 async def test_call_tool_execution_error_returns_error_result():
     mock_run = _make_acp_run('TOOL_CALL: boom({"x": 1})')
     mock_session = MagicMock()
@@ -405,14 +392,13 @@ async def test_call_tool_execution_error_returns_error_result():
     boom_tool = Tool.from_function(boom, return_to_workflow=True)
 
     agent = _make_agent_with_mock_session(mock_session)
-    response, results = await agent.call([UserMessage(message="go")], boom_tool)  # type: ignore
+    response, results = await agent.call([UserMessage(message="go")], boom_tool)
 
     assert len(results) == 1
     assert results[0].is_error is True
     assert "kaboom" in results[0].result
 
 
-@pytest.mark.asyncio
 async def test_call_non_workflow_tool_continues_loop():
     """A tool without return_to_workflow causes a second ACP call with the tool result."""
     mock_run_1 = _make_acp_run('TOOL_CALL: lookup({"key": "foo"})')

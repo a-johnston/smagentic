@@ -1,6 +1,4 @@
-import pytest
-
-from smagentic.agent import CommonAgent
+from smagentic.agents import CommonAgent
 from smagentic.messages import (
     AssistantMessage,
     Message,
@@ -14,7 +12,6 @@ from smagentic.tool import Tool
 from .helpers import MockProvider
 
 
-@pytest.mark.asyncio
 async def test_agent_single_call_no_tools():
     response = AssistantMessage(content=[TextContent(text="Hello")])
     provider = MockProvider(responses=[response])
@@ -23,7 +20,6 @@ async def test_agent_single_call_no_tools():
     assert response == result
 
 
-@pytest.mark.asyncio
 async def test_agent_executes_tool_calls():
     calls_made = []
 

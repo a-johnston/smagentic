@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from acp_sdk.client import Client
 from pydantic import Field, PrivateAttr, model_validator
 
-from smagentic.agent import Agent
+from smagentic.agents.agent import Agent
 from smagentic.messages import (
     AssistantMessage,
     Message,

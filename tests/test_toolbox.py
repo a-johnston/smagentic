@@ -1,4 +1,4 @@
-from smagentic.agent import CommonAgent
+from smagentic.agents import CommonAgent
 from smagentic.messages import AssistantMessage, TextContent, ToolCall, UserMessage
 from smagentic.tool import Tool, tool
 from smagentic.toolbox import CommonToolbox, Toolbox, make_toolbox_tools

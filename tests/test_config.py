@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from smagentic.agent import CommonAgent
+from smagentic.agents import CommonAgent
 from smagentic.config import Config
 from smagentic.providers import AnthropicProvider, OllamaProvider, Provider
 from smagentic.workflows import StateMachineWorkflow
@@ -21,7 +21,7 @@ def test_code_review():
     config = Config.load(Path(__file__).parent.parent / "examples/code_review.yaml")
     _check_agents(config, AnthropicProvider)
     assert len(config.workflows) == 1
-    workflow = config.get_workflow("code_review")
+    workflow = config.workflows["code_review"]
     assert isinstance(workflow, StateMachineWorkflow)
     assert set(workflow.states) == {"implement", "review", "done"}
     assert isinstance(workflow.states["implement"], AgentState)
@@ -33,7 +33,7 @@ def test_interactive_code_review():
     config = Config.load(Path(__file__).parent.parent / "examples/code_review_interactive.yaml")
     _check_agents(config, AnthropicProvider)
     assert len(config.workflows) == 1
-    workflow = config.get_workflow("code_review_interactive")
+    workflow = config.workflows["code_review_interactive"]
     assert isinstance(workflow, StateMachineWorkflow)
     assert set(workflow.states) == {"implement", "review", "done", "clarify"}
     assert isinstance(workflow.states["implement"], AgentState)
@@ -46,7 +46,7 @@ def test_ollama_code_review():
     config = Config.load(Path(__file__).parent.parent / "examples/ollama_workflow.yaml")
     _check_agents(config, OllamaProvider)
     assert len(config.workflows) == 1
-    workflow = config.get_workflow("local_review")
+    workflow = config.workflows["local_review"]
     assert isinstance(workflow, StateMachineWorkflow)
     assert set(workflow.states) == {"implement", "review", "done"}
     assert isinstance(workflow.states["implement"], AgentState)

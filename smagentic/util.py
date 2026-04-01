@@ -76,7 +76,7 @@ def to_snake(s: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", s).lower()
 
 
-def load_file(f: Path) -> dict[str, Any]:
+def load_file(f: Path) -> Any:
     with f.open("rb") as fp:
         if f.name.endswith(".yaml"):
             return yaml.safe_load(fp)
