@@ -28,7 +28,12 @@ log = __import__("logging").getLogger(__name__)
 
 
 class _ResponseCollector:
-    """ACP Client implementation that collects streamed response text from session_update."""
+    """Structural implementation of the ``acp.interfaces.Client`` protocol.
+
+    Collects streamed agent response text from ``session_update``. All other
+    protocol methods either raise ``NotImplementedError`` (unsupported operations)
+    or are silent no-ops where the return value is ``None`` and no action is needed.
+    """
 
     def __init__(self) -> None:
         self._parts: list[str] = []
@@ -78,7 +83,7 @@ class _ResponseCollector:
     async def write_text_file(
         self, content: str, path: str, session_id: str, **kwargs: Any
     ) -> None:
-        pass
+        raise NotImplementedError("ACP file write is not supported")
 
     async def read_text_file(self, path: str, session_id: str, **kwargs: Any) -> Any:
         raise NotImplementedError
