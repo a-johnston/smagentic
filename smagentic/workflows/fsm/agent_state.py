@@ -4,6 +4,7 @@ from typing import Any, ClassVar
 
 from smagentic.agents import Agent
 from smagentic.messages import Message, UserMessage
+from smagentic.session import Session
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.tool import Tool
 from smagentic.workflows.fsm.states import State
@@ -64,13 +65,17 @@ class AgentState(State):
         transition_tool = make_transition_tool(self.transitions)
 
         # TODO: Optionally fetch message history for the entire workflow run, maybe using a new "agent role"
-        # attribute to distinguish from the agent itself.
+        # attribute to distinguish from the agent itself. session.session_id is the hook point for
+        # future (run_id, state_name) -> session caching.
+        session = Session()
         messages: list[Message] = [UserMessage(message=task.previous.message)]
 
         hints = 0
 
         while True:
-            response, transition_calls = await self.agent.call(messages, transition_tool)
+            response, transition_calls = await self.agent.call(
+                messages, transition_tool, session=session
+            )
 
             if not transition_calls:
                 hints += 1
