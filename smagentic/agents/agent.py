@@ -5,6 +5,7 @@ from abc import abstractmethod
 
 from pydantic import Field
 
+from smagentic.agents.session import Session
 from smagentic.magic import NamedMagicModel
 from smagentic.messages import (
     AssistantMessage,
@@ -14,7 +15,6 @@ from smagentic.messages import (
     ToolResult,
 )
 from smagentic.providers import Provider
-from smagentic.session import Session
 from smagentic.tool import Tool
 from smagentic.toolbox import Toolbox, make_toolbox_tools
 from smagentic.util import partition

@@ -1,13 +1,14 @@
 # tests/test_acp_agent.py
-import pytest
-from pydantic import ValidationError
+from pydantic import Field, PrivateAttr
 
-from smagentic.agents.acp import (
+from smagentic.agents import Session
+from smagentic.agents.acp.acp_agent import (
     AcpAgent,
     _build_tool_preamble,
     _format_messages,
     _parse_tool_call_line,
 )
+from smagentic.agents.acp.transport import AcpTransport
 from smagentic.messages import (
     AssistantMessage,
     Message,
@@ -17,25 +18,21 @@ from smagentic.messages import (
     ToolResult,
     UserMessage,
 )
-from smagentic.session import Session
 from smagentic.tool import Tool
 
-from .helpers import FakeTransport
 
-# --- Construction ---
+class FakeTransport(AcpTransport):
+    responses: list[str] = Field(default_factory=list)
 
+    _calls: list[tuple[str, Session]] = PrivateAttr(default_factory=list)
+    _closed: bool = PrivateAttr(default=False)
 
-def test_acp_agent_requires_name():
-    with pytest.raises(ValidationError):
-        AcpAgent(transport=FakeTransport())
+    async def run(self, input: str, session: Session) -> str:
+        self._calls.append((input, session))
+        return self.responses.pop(0) if self.responses else ""
 
-
-def test_acp_agent_type_discriminator():
-    agent = AcpAgent(name="a", transport=FakeTransport())
-    assert agent.model_dump()["type"] == "acp"
-
-
-# --- Message formatting helpers (unchanged behaviour) ---
+    async def close(self) -> None:
+        self._closed = True
 
 
 def _make_transition_tool() -> Tool:

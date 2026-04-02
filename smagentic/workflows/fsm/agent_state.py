@@ -2,9 +2,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, ClassVar
 
-from smagentic.agents import Agent
+from smagentic.agents.agent import Agent
+from smagentic.agents.session import Session
 from smagentic.messages import Message, UserMessage
-from smagentic.session import Session
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.tool import Tool
 from smagentic.workflows.fsm.states import State

@@ -2,8 +2,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from smagentic.agents.transport import StdioAcpTransport
-from smagentic.session import Session
+from smagentic.agents.acp.transport import StdioAcpTransport
+from smagentic.agents.session import Session
+
+_spawn_agent_process = "smagentic.agents.acp.transport.spawn_agent_process"
 
 
 def _make_mock_conn(session_id: str = "test-session-id") -> MagicMock:
@@ -31,7 +33,7 @@ async def test_stdio_run_initializes_on_first_call():
     conn = _make_mock_conn()
     cm = _make_spawn_cm(conn)
 
-    with patch("smagentic.agents.transport.spawn_agent_process", return_value=cm):
+    with patch(_spawn_agent_process, return_value=cm):
         transport = StdioAcpTransport(command=["node", "agent.js"])
         session = Session()
         await transport.run("hello", session)
@@ -43,7 +45,7 @@ async def test_stdio_run_creates_session_on_first_call():
     conn = _make_mock_conn(session_id="sess-abc")
     cm = _make_spawn_cm(conn)
 
-    with patch("smagentic.agents.transport.spawn_agent_process", return_value=cm):
+    with patch(_spawn_agent_process, return_value=cm):
         transport = StdioAcpTransport(command=["node", "agent.js"])
         session = Session()
         await transport.run("hello", session)
@@ -56,7 +58,7 @@ async def test_stdio_run_reuses_session_on_second_call():
     conn = _make_mock_conn(session_id="sess-abc")
     cm = _make_spawn_cm(conn)
 
-    with patch("smagentic.agents.transport.spawn_agent_process", return_value=cm):
+    with patch(_spawn_agent_process, return_value=cm):
         transport = StdioAcpTransport(command=["node", "agent.js"])
         session = Session(session_id="sess-abc")  # already initialized
         await transport.run("second call", session)
@@ -68,7 +70,7 @@ async def test_stdio_run_does_not_reinitialize_on_second_call():
     conn = _make_mock_conn()
     cm = _make_spawn_cm(conn)
 
-    with patch("smagentic.agents.transport.spawn_agent_process", return_value=cm):
+    with patch(_spawn_agent_process, return_value=cm):
         transport = StdioAcpTransport(command=["node", "agent.js"])
         session = Session()
         await transport.run("first", session)
@@ -82,7 +84,7 @@ async def test_stdio_run_sends_prompt():
     conn = _make_mock_conn(session_id="sess-1")
     cm = _make_spawn_cm(conn)
 
-    with patch("smagentic.agents.transport.spawn_agent_process", return_value=cm):
+    with patch(_spawn_agent_process, return_value=cm):
         transport = StdioAcpTransport(command=["node", "agent.js"])
         session = Session()
         await transport.run("do the thing", session)
@@ -98,7 +100,7 @@ async def test_stdio_close_exits_context_manager():
     conn = _make_mock_conn()
     cm = _make_spawn_cm(conn)
 
-    with patch("smagentic.agents.transport.spawn_agent_process", return_value=cm):
+    with patch(_spawn_agent_process, return_value=cm):
         transport = StdioAcpTransport(command=["node", "agent.js"])
         session = Session()
         await transport.run("hello", session)
@@ -116,7 +118,7 @@ async def test_stdio_request_permission_raises():
     conn = _make_mock_conn()
     cm = _make_spawn_cm(conn)
 
-    with patch("smagentic.agents.transport.spawn_agent_process", return_value=cm):
+    with patch(_spawn_agent_process, return_value=cm):
         transport = StdioAcpTransport(command=["node", "agent.js"])
         session = Session()
         await transport.run("hello", session)

@@ -1,4 +1,4 @@
-from smagentic.agents import CommonAgent
+from smagentic.agents import CommonAgent, Session
 from smagentic.messages import (
     AssistantMessage,
     Message,
@@ -7,7 +7,6 @@ from smagentic.messages import (
     ToolMessage,
     UserMessage,
 )
-from smagentic.session import Session
 from smagentic.tool import Tool
 
 from .helpers import MockProvider

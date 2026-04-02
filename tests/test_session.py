@@ -1,4 +1,4 @@
-from smagentic.session import Session
+from smagentic.agents.session import Session
 
 
 def test_session_defaults():

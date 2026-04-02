@@ -7,8 +7,9 @@ from typing import Any, Self
 
 from pydantic import model_validator
 
+from smagentic.agents.acp.transport import AcpTransport
 from smagentic.agents.agent import Agent
-from smagentic.agents.transport import AcpTransport
+from smagentic.agents.session import Session
 from smagentic.messages import (
     AssistantMessage,
     Message,
@@ -18,7 +19,6 @@ from smagentic.messages import (
     ToolResult,
     UserMessage,
 )
-from smagentic.session import Session
 from smagentic.tool import Tool
 
 log = __import__("logging").getLogger(__name__)

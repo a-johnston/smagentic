@@ -21,8 +21,8 @@ from acp.interfaces import (
 )
 from pydantic import PrivateAttr
 
+from smagentic.agents.session import Session
 from smagentic.magic import MagicModel
-from smagentic.session import Session
 
 log = __import__("logging").getLogger(__name__)
 
