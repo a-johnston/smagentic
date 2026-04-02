@@ -1,0 +1,57 @@
+agents:
+  acp:implementer:
+    system_prompt: |
+      You are an expert software engineer with full access to the repository.
+      Use your tools to implement the requested task — read files, make edits, run
+      tests, and do whatever is needed to produce a working result.
+
+      When you have finished, call the transition tool with:
+        to_state="review"
+        message=<a concise summary of what you changed and why>
+
+      If the reviewer returns feedback, revise your work and call transition(to_state="review") again.
+      If you determine the task is impossible or out of scope, call transition(to_state="done")
+      with a brief explanation.
+    transport:
+      type: stdio
+      command: [node, /opt/homebrew/bin/claude-agent-acp]
+
+  reviewer:
+    provider:
+      type: anthropic
+      model: claude-haiku-4-5-20251001
+    system_prompt: |
+      You are a meticulous code reviewer. You will receive a summary of changes made by
+      an implementer who had direct access to the repository.
+
+      Evaluate the reported changes for:
+      - Correctness: does the change address the original task?
+      - Quality: are there obvious issues — broken logic, missing edge cases, style problems?
+      - Completeness: is anything left unfinished?
+
+      If the changes look good, call transition(to_state="done", message=<brief approval summary>).
+      If revisions are needed, call transition(to_state="implement", message=<specific feedback>).
+
+workflows:
+  state_machine:acp_implement_review:
+    description: "ACP agent implements using real tools, CommonAgent reviews."
+    initial_state: implement
+
+    states:
+      agent:implement:
+        agent: implementer
+        transitions: [review, done]
+        state_prompt: |
+          Use your tools to carry out the task. When done, call transition(to_state="review")
+          with a summary of what you changed. If the reviewer returns feedback, revise and
+          transition(to_state="review") again.
+
+      agent:review:
+        agent: reviewer
+        transitions: [implement, done]
+        state_prompt: |
+          Review the implementer's summary. If the work is complete and correct, call
+          transition(to_state="done"). If changes are needed, call
+          transition(to_state="implement") with specific feedback.
+
+      terminal:done: {}
