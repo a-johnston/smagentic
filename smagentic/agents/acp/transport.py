@@ -1,6 +1,7 @@
 import os
 from abc import abstractmethod
-from typing import Any
+from collections.abc import Callable, Coroutine
+from typing import Any, Literal
 
 from acp import spawn_agent_process, text_block
 from acp.interfaces import (
@@ -11,7 +12,6 @@ from acp.interfaces import (
     ConfigOptionUpdate,
     CurrentModeUpdate,
     PermissionOption,
-    RequestPermissionResponse,
     SessionInfoUpdate,
     ToolCallProgress,
     ToolCallStart,
@@ -19,6 +19,7 @@ from acp.interfaces import (
     UsageUpdate,
     UserMessageChunk,
 )
+from acp.schema import AllowedOutcome, DeniedOutcome, RequestPermissionResponse
 from pydantic import PrivateAttr
 
 from smagentic.agents.session import Session
@@ -26,17 +27,24 @@ from smagentic.magic import MagicModel
 
 log = __import__("logging").getLogger(__name__)
 
+_PermissionHandler = Callable[
+    [list[PermissionOption], ToolCallUpdate],
+    Coroutine[Any, Any, RequestPermissionResponse],
+]
+
 
 class _ResponseCollector:
     """Structural implementation of the ``acp.interfaces.Client`` protocol.
 
-    Collects streamed agent response text from ``session_update``. All other
-    protocol methods either raise ``NotImplementedError`` (unsupported operations)
-    or are silent no-ops where the return value is ``None`` and no action is needed.
+    Collects streamed agent response text from ``session_update``. Permission
+    requests are delegated to the injected ``permission_handler``; if none is
+    provided ``request_permission`` raises ``NotImplementedError``. All other
+    protocol methods are silent no-ops where the return value is ``None``.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, permission_handler: _PermissionHandler | None = None) -> None:
         self._parts: list[str] = []
+        self._permission_handler = permission_handler
 
     def reset(self) -> None:
         self._parts.clear()
@@ -74,11 +82,13 @@ class _ResponseCollector:
         tool_call: ToolCallUpdate,
         **kwargs: Any,
     ) -> RequestPermissionResponse:
-        # TODO: Route to a new PendingAction-style type that surfaces the permission request
-        # to the workflow caller, analogous to how PendingAction surfaces user input prompts.
-        # Both would share a "prompt + options" shape. This will also be relevant for
-        # CommonAgent when tool permission requests are needed.
-        raise NotImplementedError("ACP tool permission requests are not yet supported")
+        if self._permission_handler is None:
+            # TODO: Route to a PendingAction-style type so the workflow caller
+            # can surface the request to the user. Both PendingAction and this
+            # would share a "prompt + options" shape. This will also apply to
+            # CommonAgent once tool permission requests are needed there.
+            raise NotImplementedError("No permission handler configured")
+        return await self._permission_handler(options, tool_call)
 
     async def write_text_file(
         self, content: str, path: str, session_id: str, **kwargs: Any
@@ -125,10 +135,25 @@ class AcpTransport(MagicModel, abstract=True):
 
 class StdioAcpTransport(AcpTransport):
     command: list[str]
+    permission_mode: Literal["allow", "deny"] = "allow"
 
-    _collector: _ResponseCollector = PrivateAttr(default_factory=_ResponseCollector)
+    _collector: _ResponseCollector = PrivateAttr(default=None)  # type: ignore[assignment]
     _conn: Any | None = PrivateAttr(default=None)
     _cm: Any | None = PrivateAttr(default=None)
+
+    def model_post_init(self, __context: Any) -> None:
+        self._collector = _ResponseCollector(permission_handler=self._handle_permission)
+
+    async def _handle_permission(
+        self, options: list[PermissionOption], tool_call: ToolCallUpdate
+    ) -> RequestPermissionResponse:
+        if self.permission_mode == "deny":
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        # allow: prefer allow_once to avoid persisting changes to Claude's settings
+        allow_opt = next((o for o in options if o.kind == "allow_once"), options[0])
+        return RequestPermissionResponse(
+            outcome=AllowedOutcome(outcome="selected", option_id=allow_opt.option_id)
+        )
 
     async def _ensure_connected(self) -> None:
         if self._conn is not None:
