@@ -1,11 +1,19 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from acp.interfaces import PermissionOption, RequestPermissionResponse, ToolCallUpdate
-from acp.schema import DeniedOutcome, PermissionOptionKind
+from acp.interfaces import PermissionOption, ToolCallUpdate
+from acp.schema import (
+    AllowedOutcome,
+    DeniedOutcome,
+    PermissionOptionKind,
+    RequestPermissionResponse,
+)
 
-from smagentic.agents.acp.transport import AcpClient, StdioAcpTransport
+from smagentic.agents.acp.transport import AcpClient, PermissionPrompt, StdioAcpTransport
+from smagentic.agents.permissions import ExecutePermission, Permissions, ReadPermission
 from smagentic.agents.session import Session
+from smagentic.tool import ToolKind
 
 _spawn_agent_process = "smagentic.agents.acp.transport.spawn_agent_process"
 
@@ -146,9 +154,9 @@ def _make_permission_options(*kinds: PermissionOptionKind) -> list[PermissionOpt
 
 
 async def test_default_denied_outcome():
-    transport = StdioAcpTransport(command=["node", "agent.js"])
+    transport = StdioAcpTransport(command=["node", "agent.js"], permission_mode="deny")
     options = _make_permission_options("allow_once", "reject_once")
-    tool_call = MagicMock(spec=ToolCallUpdate)
+    tool_call = MagicMock(spec=ToolCallUpdate, tool_call_id="tc-0")
 
     response = await transport._handle_permission(options, tool_call)
 
@@ -171,3 +179,122 @@ async def test_collector_calls_permission_handler():
 
     handler.assert_awaited_once_with(options, tool_call)
     assert result is expected
+
+
+def _make_options(*kinds: PermissionOptionKind) -> list[PermissionOption]:
+    return [PermissionOption(kind=k, name=k.replace("_", " "), option_id=f"opt-{k}") for k in kinds]
+
+
+def _make_tool_call_update(tool_call_id: str = "tc-1", kind: str = "execute") -> MagicMock:
+    return MagicMock(spec=ToolCallUpdate, tool_call_id=tool_call_id, kind=kind)
+
+
+async def test_map_tool_kind_known():
+    from smagentic.agents.acp.transport import _map_tool_kind
+
+    assert _map_tool_kind("read") == ToolKind.Read
+    assert _map_tool_kind("execute") == ToolKind.Execute
+    assert _map_tool_kind("edit") == ToolKind.Edit
+
+
+async def test_map_tool_kind_unknown_maps_to_other():
+    from smagentic.agents.acp.transport import _map_tool_kind
+
+    assert _map_tool_kind("think") == ToolKind.Other
+    assert _map_tool_kind("switch_mode") == ToolKind.Other
+    assert _map_tool_kind(None) == ToolKind.Other
+
+
+async def test_permission_prompt_resolve_calls_handler():
+    called_with: list[str | None] = []
+    prompt = PermissionPrompt(
+        permission_id="perm-1",
+        title="Bash",
+        kind=ToolKind.Execute,
+        options=_make_options("allow_once"),
+        tool_call=_make_tool_call_update(),
+        _resolve=lambda opt: called_with.append(opt),
+    )
+    prompt.resolve("opt-allow_once")
+    assert called_with == ["opt-allow_once"]
+
+
+async def test_permission_prompt_without_handler_raises():
+    prompt = PermissionPrompt(
+        permission_id="p",
+        title="",
+        kind=ToolKind.Other,
+        options=[],
+        tool_call=_make_tool_call_update(),
+    )
+    with pytest.raises(RuntimeError, match="no resolve handler"):
+        prompt.resolve()
+
+
+async def test_handle_permission_policy_allow():
+    """Policy allow bypasses permission_mode."""
+    transport = StdioAcpTransport(command=["x"], permission_mode="deny")
+    session = Session(permissions=Permissions(permissions=[ReadPermission(allowed=True)]))
+    transport._current_session = session
+    options = _make_options("allow_once", "reject_once")
+    tool_call = _make_tool_call_update("tc-1", "read")
+
+    result = await transport._handle_permission(options, tool_call)
+    assert isinstance(result.outcome, AllowedOutcome)
+
+
+async def test_handle_permission_policy_deny():
+    """Policy deny bypasses permission_mode."""
+    transport = StdioAcpTransport(command=["x"], permission_mode="allow")
+    session = Session(permissions=Permissions(permissions=[ExecutePermission(allowed=False)]))
+    transport._current_session = session
+    options = _make_options("allow_once", "reject_once")
+    tool_call = _make_tool_call_update("tc-1", "execute")
+
+    result = await transport._handle_permission(options, tool_call)
+    assert isinstance(result.outcome, DeniedOutcome)
+
+
+async def test_handle_permission_prompt_mode_creates_future():
+    """In prompt mode with no policy match, _handle_permission awaits a Future."""
+    transport = StdioAcpTransport(command=["x"], permission_mode="prompt")
+    session = Session()
+    transport._current_session = session
+    options = _make_options("allow_once")
+    tool_call = _make_tool_call_update("tc-1", "execute")
+
+    task = asyncio.create_task(transport._handle_permission(options, tool_call))
+    await asyncio.sleep(0)
+
+    assert not task.done()
+    assert transport._pending_permission is not None
+    assert transport._permission_event.is_set()
+    prompt = transport._pending_permission_request
+    assert prompt is not None
+    assert prompt.kind == ToolKind.Execute
+
+    # Resolve and verify
+    transport._pending_permission.set_result(
+        RequestPermissionResponse(
+            outcome=AllowedOutcome(outcome="selected", option_id="opt-allow_once")
+        )
+    )
+    result = await task
+    assert isinstance(result.outcome, AllowedOutcome)
+
+
+async def test_resolve_permission_fulfils_future_and_clears_state():
+    transport = StdioAcpTransport(command=["x"], permission_mode="prompt")
+    loop = asyncio.get_running_loop()
+    transport._pending_permission = loop.create_future()
+    transport._pending_permission_request = MagicMock()
+    transport._permission_event.set()
+
+    response = RequestPermissionResponse(
+        outcome=AllowedOutcome(outcome="selected", option_id="opt-1")
+    )
+    transport.resolve_permission(response)
+
+    assert transport._pending_permission is None
+    assert transport._pending_permission_request is None
+    assert not transport._permission_event.is_set()

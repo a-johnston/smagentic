@@ -113,11 +113,14 @@ class AcpAgent(Agent):
             run_input = _format_messages(new_messages, prefix=prefix)
 
             try:
-                response_text = await self.transport.run(run_input, session)
+                run_result = await self.transport.run(run_input, session)
             except Exception as exc:
                 log.exception("ACP transport run failed")
                 return AssistantMessage(content=[TextContent(text=f"ACP error: {exc}")]), []
 
+            if not isinstance(run_result, str):
+                raise RuntimeError("AcpAgent does not support permission prompt mode")
+            response_text = run_result
             response = AssistantMessage(content=[TextContent(text=response_text)])
             messages.append(response)
             session.messages_sent_count = len(messages)
