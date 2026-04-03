@@ -5,7 +5,7 @@
 `smagentic` is a library for composing LLM agents through structured workflows.
 
 - **`smagentic/agent.py`** — `Agent` abstract base; `CommonAgent` is the LLM-backed default
-- **`smagentic/acp_agent.py`** — `AcpAgent`: delegates to an external ACP server over HTTP; handles process spawning, TCP readiness polling, session management, and text-based tool call protocol
+- **`smagentic/agents/acp/`** — `AcpAgent` + `StdioAcpTransport`: delegates to an external ACP process over stdio; text-based tool call protocol, per-session permission handling
 - **`smagentic/workflows/`** — base `Workflow`, concrete state machine implementation
 - **`smagentic/runner.py`** — `Runner` executes workflows
 - **`smagentic/tool.py`** — `Tool`; `tool` wraps callables; `return_to_workflow=True` exits the agent loop back to the workflow
@@ -73,13 +73,16 @@ Defined in `smagentic/magic.py`. These are the foundation for all polymorphic mo
 
 All steps share: `task_id` (stable across steps), `step_id` (unique per step), `step` (counter), `workflow_name`, `state_name`, `maybe_previous`.
 
+`PendingTaskStep` also carries `accumulated_permissions: dict[str, Permissions]` keyed by role, used to persist permission decisions across re-entries (see AcpAgent section).
+
 **`Action`** (`smagentic/actions.py`) is the return value from a workflow state, always carrying a `task` field:
 
 - **`NextAction(task: PendingTaskStep)`** — continue to the next state
 - **`PendingAction(task: PendingTaskStep, prompt: str, transitions: list[str])`** — pause and wait for user input with named transition options
+- **`PermissionAction(task: PendingTaskStep, permission: Permission, tool_call_id: str, role: str)`** — pause for an interactive permission decision; the caller sets `permission.allowed` and resubmits the task
 - **`StopAction(task: FinalizedTaskStep)`** — terminal; workflow is done
 
-`AnyAction = NextAction | PendingAction | StopAction` is the union type alias.
+`AnyAction = NextAction | PendingAction | PermissionAction | StopAction` is the union type alias.
 
 ## SQLite store and migrations
 
@@ -89,14 +92,26 @@ Schema migrations are defined in `_MIGRATIONS: list[tuple[int, str]]` — each e
 
 Current schema (`tasks` table): `task_id TEXT PRIMARY KEY`, `workflow_name TEXT`, `status TEXT`, `action_json TEXT`. Actions are round-tripped via `action.model_dump_json()` / `Action.model_validate(json.loads(...))`.
 
-`status_from_action()` maps action types to status strings: `NextAction` → `"running"`, `PendingAction` → `"pending_input"`, `StopAction` with exception → `"error"`, `StopAction` clean → `"success"`.
+`status_from_action()` maps action types to status strings: `NextAction` → `"running"`, `PendingAction` → `"pending_input"`, `PermissionAction` → `"pending_permission"`, `StopAction` with exception → `"error"`, `StopAction` clean → `"success"`.
 
 `MemoryTaskStore` is an in-memory `dict`-backed implementation used in tests.
 
-## AcpAgent details
+## AcpAgent and permissions
 
-- `acp_agent_name` defaults to `Agent.name` if not provided; raises `ValidationError` only if both are empty
-- `startup_timeout` (default 30s) governs TCP readiness polling when `command` is set
-- `_messages_sent_count` tracks message offset so subsequent `call()` invocations only send new messages (ACP session maintains history server-side)
-- Tool calls use a text protocol: preamble describes tools, responses parsed for `TOOL_CALL: name({"k": "v"})`
-- Tools with `return_to_workflow=True` exit back to the workflow immediately (even on error)
+**`AcpAgent`** (`smagentic/agents/acp/acp_agent.py`) delegates to an external ACP process via `StdioAcpTransport`. `name` is required (validated). Tool calls use a text protocol: a preamble describes available tools, responses are parsed for `TOOL_CALL: name({"k": "v"})`. Tools with `return_to_workflow=True` exit back to the workflow immediately. `session.messages_sent_count` tracks offset so subsequent `call()` invocations only send new messages.
+
+**Permission flow:** When the ACP process requests permission for a tool call, the transport translates it into a `PermissionPrompt` (a general `Content` subclass in `messages.py`, not ACP-specific) containing a `Permission` object and `tool_call_id`. `AcpAgent.call()` returns this normally in `AssistantMessage.content` — no exceptions are raised.
+
+`AgentState` reads `PermissionPrompt` from the response content and returns a `PermissionAction` to the caller. Re-entry state (session_id, tool_call_id, allowed) is stored as a single `AgentReentry` model under the `_agent_reentry` context key. On re-entry, `AgentState` deserializes it, restores the session, and calls `agent.resolve_permission()` to unblock the transport's pending future before resuming.
+
+**Transport concurrency:** `StdioAcpTransport` multiplexes multiple sessions over a single ACP process connection. All per-session state is keyed by `session_id`:
+- `_sessions: dict[str, Session]` — active sessions (for policy lookup in permission handler)
+- `_prompt_tasks: dict[str, asyncio.Task]` — one in-flight `conn.prompt()` per session
+- `_permission_queues: dict[str, asyncio.Queue[PermissionPrompt]]` — permission prompts route to the correct `run()` caller
+- `_pending_permissions: dict[str, asyncio.Future[bool]]` — keyed by `tool_call_id` (globally unique)
+
+`run()` races `_prompt_tasks[sid]` against `_permission_queues[sid].get()` via `asyncio.wait`. `_handle_permission` checks session policy first (auto-allow/deny), then falls through to creating a `Future`, enqueueing a `PermissionPrompt`, and awaiting the decision. `resolve_permission(tool_call_id, allowed)` fulfills the future.
+
+**Permission policy:** `Session.permissions` is a `Permissions` object containing `Permission` subclasses (`ReadPermission`, `ExecutePermission`, etc.) each with `matches(PermissionRequest) -> bool` and `allowed: bool`. `Permissions.test()` checks in reverse order (last match wins), returning `True`/`False`/`None` (no match → prompt interactively). `AgentState` merges base state permissions with `accumulated_permissions[role]` on each entry.
+
+**`AcpClient`** (`transport.py`) implements the ACP SDK `Client` interface. Text parts are accumulated per-session via `_parts: dict[str, list[str]]`. `reset(session_id)` / `collected(session_id)` manage per-session buffers. `request_permission` passes `session_id` through to the transport's handler.

@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, ClassVar
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from smagentic.actions import Action, PermissionAction
 from smagentic.agents.agent import Agent
@@ -12,6 +12,16 @@ from smagentic.messages import Message, PermissionPrompt, UserMessage
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.tool import Tool
 from smagentic.workflows.fsm.states import State
+
+_REENTRY_KEY = "_agent_reentry"
+
+
+class AgentReentry(BaseModel):
+    """Stashed in task context under _REENTRY_KEY for session/permission continuity."""
+
+    session_id: str | None = None
+    tool_call_id: str | None = None
+    allowed: bool | None = None
 
 
 @dataclass
@@ -71,16 +81,16 @@ class AgentState(State):
         transition_tool = make_transition_tool(self.transitions)
         role = self.role or self.agent.role or task.state_name
 
-        # Restore session from context on re-entry after permission prompt
+        # Restore re-entry state from context (permission resolution, session continuity)
         ctx = task.get_context()
-        session_id = ctx.pop("_acp_session_id", None)
+        reentry_data = ctx.pop(_REENTRY_KEY, None)
+        reentry = AgentReentry.model_validate(reentry_data) if reentry_data else None
+
+        session_id = reentry.session_id if reentry else None
         session = Session(session_id=session_id) if session_id else self.agent.create_session()
 
-        # On re-entry after permission, resolve the pending future in the transport
-        pending_tool_call_id = ctx.pop("_permission_tool_call_id", None)
-        pending_allowed = ctx.pop("_permission_allowed", None)
-        if pending_tool_call_id is not None and pending_allowed is not None:
-            self.agent.resolve_permission(pending_tool_call_id, pending_allowed)
+        if reentry and reentry.tool_call_id is not None and reentry.allowed is not None:
+            self.agent.resolve_permission(reentry.tool_call_id, reentry.allowed)
 
         # Merge base permissions with accumulated permissions for this role
         base = self.permissions.permissions
@@ -102,8 +112,8 @@ class AgentState(State):
             prompts = response.get_content(PermissionPrompt)
             if prompts:
                 prompt = prompts[0]
-                # Stash session_id for re-entry
-                context_updates = {"_acp_session_id": session.session_id}
+                reentry = AgentReentry(session_id=session.session_id)
+                context_updates = {_REENTRY_KEY: reentry.model_dump()}
                 finalized = task.finalize(message="", context_updates=context_updates)
                 pending = finalized.next_task(task.state_name)
                 # Carry forward accumulated permissions

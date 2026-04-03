@@ -283,13 +283,13 @@ async def test_agent_state_permission_stashes_session_id():
     result = await state.execute(task)
 
     assert isinstance(result, PermissionAction)
-    # Session_id should be stashed in the task context
+    # Re-entry state should be stashed in the task context
     ctx = result.task.get_context()
-    assert "_acp_session_id" in ctx
+    assert "_agent_reentry" in ctx
 
 
-async def test_agent_state_strips_session_id_on_reentry():
-    """On re-entry, _acp_session_id is consumed and not passed through."""
+async def test_agent_state_strips_reentry_on_reentry():
+    """On re-entry, _agent_reentry is consumed and not passed through."""
     # First call returns permission prompt
     provider = MockProvider(
         responses=[
@@ -312,8 +312,8 @@ async def test_agent_state_strips_session_id_on_reentry():
     # Should have transitioned
     assert isinstance(result, PendingTaskStep)
     assert result.state_name == "done"
-    # Context should NOT contain _acp_session_id (stripped on read)
-    assert "_acp_session_id" not in reentry_task.get_context()
+    # Context should NOT contain _agent_reentry (stripped on read)
+    assert "_agent_reentry" not in reentry_task.get_context()
 
 
 async def test_agent_state_merges_accumulated_permissions():

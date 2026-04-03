@@ -175,10 +175,10 @@ def test_handle_reply_permission_allow():
         payload = json.loads(mock_post.call_args[1]["data"])
         task = payload["task"]
         assert task["state_name"] == "work"
-        # Context is on the finalized previous step
-        ctx = task["maybe_previous"]["context"]
-        assert ctx["_permission_tool_call_id"] == "tc-1"
-        assert ctx["_permission_allowed"] is True
+        # Re-entry state is on the finalized previous step's context
+        reentry = task["maybe_previous"]["context"]["_agent_reentry"]
+        assert reentry["tool_call_id"] == "tc-1"
+        assert reentry["allowed"] is True
         perms = task["accumulated_permissions"]["worker"]["permissions"]
         assert len(perms) == 1
         assert perms[0]["allowed"] is True
@@ -209,9 +209,9 @@ def test_handle_reply_permission_deny():
     ):
         handle_reply(_make_args(task_id="t1", message="no", transition=None))
         payload = json.loads(mock_post.call_args[1]["data"])
-        ctx = payload["task"]["maybe_previous"]["context"]
-        assert ctx["_permission_tool_call_id"] == "tc-2"
-        assert ctx["_permission_allowed"] is False
+        reentry = payload["task"]["maybe_previous"]["context"]["_agent_reentry"]
+        assert reentry["tool_call_id"] == "tc-2"
+        assert reentry["allowed"] is False
 
 
 def test_handle_reply_single_transition_auto_selected():

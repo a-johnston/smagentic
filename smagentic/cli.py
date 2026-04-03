@@ -124,11 +124,14 @@ def _handle_permission_reply(action: PermissionAction, args) -> None:
         choice = input("Allow? [y/N]: ").strip()
         allowed = choice.lower() in ("y", "yes")
 
+    from smagentic.workflows.fsm.agent_state import _REENTRY_KEY, AgentReentry
+
     # Build the re-entry task with permission decision stashed in context
-    context_updates = {
-        "_permission_tool_call_id": action.tool_call_id,
-        "_permission_allowed": allowed,
-    }
+    existing_reentry = action.task.get_context().get(_REENTRY_KEY, {})
+    reentry = AgentReentry.model_validate(existing_reentry)
+    reentry.tool_call_id = action.tool_call_id
+    reentry.allowed = allowed
+    context_updates = {_REENTRY_KEY: reentry.model_dump()}
     finalized = action.task.finalize(message="", context_updates=context_updates)
     next_step = finalized.next_task(action.task.state_name)
 
