@@ -72,8 +72,15 @@ class AgentState(State):
         role = self.role or self.agent.role or task.state_name
 
         # Restore session from context on re-entry after permission prompt
-        session_id = task.get_context().pop("_acp_session_id", None)
+        ctx = task.get_context()
+        session_id = ctx.pop("_acp_session_id", None)
         session = Session(session_id=session_id) if session_id else self.agent.create_session()
+
+        # On re-entry after permission, resolve the pending future in the transport
+        pending_tool_call_id = ctx.pop("_permission_tool_call_id", None)
+        pending_allowed = ctx.pop("_permission_allowed", None)
+        if pending_tool_call_id is not None and pending_allowed is not None:
+            self.agent.resolve_permission(pending_tool_call_id, pending_allowed)
 
         # Merge base permissions with accumulated permissions for this role
         base = self.permissions.permissions

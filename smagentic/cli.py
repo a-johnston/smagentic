@@ -8,7 +8,7 @@ from rich import print_json
 from rich.console import Console
 from rich.table import Table
 
-from smagentic.actions import Action, PendingAction
+from smagentic.actions import Action, PendingAction, PermissionAction
 from smagentic.server.app import create_app
 from smagentic.server.routes import SubmitTaskArgs
 from smagentic.task import InitialTaskStep, PendingTaskStep
@@ -64,22 +64,18 @@ def _parse_kv(value: str) -> tuple[str, str]:
     return (k, v)
 
 
-def _build_reply_steps(pending: PendingTaskStep, message: str, transition: str) -> PendingTaskStep:
-    finalized = pending.finalize(message=message)
-    return finalized.next_task(transition)
-
-
-def handle_reply(args) -> None:
-    resp = niquests.get(f"{args.url}/tasks/{args.task_id}")
+def _submit_task(url: str, task: PendingTaskStep) -> None:
+    submit = SubmitTaskArgs(task=task, overwrite=False)
+    resp = niquests.post(
+        f"{url}/tasks",
+        data=submit.model_dump_json(),
+        headers={"content-type": "application/json"},
+    )
     resp.raise_for_status()
-    action = Action.model_validate(resp.json())
+    console.print(f"Submitted → task {task.task_id} step {task.step}")
 
-    if not isinstance(action, PendingAction):
-        err_console.print(
-            f"[red]Task {args.task_id!r} is not pending (got {type(action).__name__})[/red]"
-        )
-        sys.exit(1)
 
+def _handle_pending_reply(action: PendingAction, args) -> None:
     transitions = action.transitions
     message = args.message
     if message is None:
@@ -111,15 +107,60 @@ def handle_reply(args) -> None:
         err_console.print(f"[red]Unknown transition {transition!r}. Available: {transitions}[/red]")
         sys.exit(1)
 
-    next_step = _build_reply_steps(action.task, message, transition)
-    submit = SubmitTaskArgs(task=next_step, overwrite=False)
-    resp = niquests.post(
-        f"{args.url}/tasks",
-        data=submit.model_dump_json(),
-        headers={"content-type": "application/json"},
-    )
+    finalized = action.task.finalize(message=message)
+    _submit_task(args.url, finalized.next_task(transition))
+
+
+def _handle_permission_reply(action: PermissionAction, args) -> None:
+    perm = action.permission
+    kind = getattr(perm, "kind", type(perm).__name__)
+
+    if args.message is not None:
+        allowed = args.message.lower() in ("y", "yes", "allow", "true", "1")
+    else:
+        console.print(f"\n[bold]Permission request:[/bold] {kind}")
+        console.print(f"  tool_call_id: {action.tool_call_id}")
+        console.print(f"  role: {action.role}")
+        choice = input("Allow? [y/N]: ").strip()
+        allowed = choice.lower() in ("y", "yes")
+
+    # Build the re-entry task with permission decision stashed in context
+    context_updates = {
+        "_permission_tool_call_id": action.tool_call_id,
+        "_permission_allowed": allowed,
+    }
+    finalized = action.task.finalize(message="", context_updates=context_updates)
+    next_step = finalized.next_task(action.task.state_name)
+
+    # Carry forward accumulated permissions with the new decision added
+    perm.allowed = allowed
+    acc = dict(action.task.accumulated_permissions)
+    existing = acc.get(action.role)
+    if existing is not None:
+        existing.add_permission(perm)
+    else:
+        from smagentic.agents.permissions import Permissions
+
+        acc[action.role] = Permissions(permissions=[perm])
+    next_step.accumulated_permissions = acc
+
+    _submit_task(args.url, next_step)
+
+
+def handle_reply(args) -> None:
+    resp = niquests.get(f"{args.url}/tasks/{args.task_id}")
     resp.raise_for_status()
-    console.print(f"Submitted → task {next_step.task_id} step {next_step.step}")
+    action = Action.model_validate(resp.json())
+
+    if isinstance(action, PendingAction):
+        _handle_pending_reply(action, args)
+    elif isinstance(action, PermissionAction):
+        _handle_permission_reply(action, args)
+    else:
+        err_console.print(
+            f"[red]Task {args.task_id!r} is not actionable (got {type(action).__name__})[/red]"
+        )
+        sys.exit(1)
 
 
 def handle_run(args) -> None:

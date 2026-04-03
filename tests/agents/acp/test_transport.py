@@ -151,7 +151,7 @@ async def test_collector_calls_permission_handler():
 
     result = await collector.request_permission(options, session_id="s", tool_call=tool_call)
 
-    handler.assert_awaited_once_with(options, tool_call)
+    handler.assert_awaited_once_with(options, "s", tool_call)
     assert result is expected
 
 
@@ -182,17 +182,18 @@ async def test_map_tool_kind_unknown_maps_to_other():
 async def test_handle_permission_no_policy_enqueues_prompt():
     transport = StdioAcpTransport(command=["x"])
     session = Session()
-    transport._current_session = session
+    transport._sessions["s1"] = session
+    transport._permission_queues["s1"] = asyncio.Queue()
     options = _make_options("allow_once")
     tool_call = _make_tool_call_update("tc-1", "execute")
 
-    task = asyncio.create_task(transport._handle_permission(options, tool_call))
+    task = asyncio.create_task(transport._handle_permission(options, "s1", tool_call))
     await asyncio.sleep(0)
 
     assert not task.done()
     assert "tc-1" in transport._pending_permissions
 
-    prompt = transport._permission_queue.get_nowait()
+    prompt = transport._permission_queues["s1"].get_nowait()
     assert isinstance(prompt, PermissionPrompt)
     assert prompt.tool_call_id == "tc-1"
     assert isinstance(prompt.permission, KindPermission)
@@ -207,11 +208,12 @@ async def test_handle_permission_no_policy_enqueues_prompt():
 async def test_handle_permission_no_policy_deny_resolves_denied():
     transport = StdioAcpTransport(command=["x"])
     session = Session()
-    transport._current_session = session
+    transport._sessions["s1"] = session
+    transport._permission_queues["s1"] = asyncio.Queue()
     options = _make_options("allow_once", "reject_once")
     tool_call = _make_tool_call_update("tc-2", "execute")
 
-    task = asyncio.create_task(transport._handle_permission(options, tool_call))
+    task = asyncio.create_task(transport._handle_permission(options, "s1", tool_call))
     await asyncio.sleep(0)
 
     transport.resolve_permission("tc-2", False)
@@ -222,22 +224,22 @@ async def test_handle_permission_no_policy_deny_resolves_denied():
 async def test_handle_permission_policy_allow():
     transport = StdioAcpTransport(command=["x"])
     session = Session(permissions=Permissions(permissions=[ReadPermission(allowed=True)]))
-    transport._current_session = session
+    transport._sessions["s1"] = session
     options = _make_options("allow_once", "reject_once")
     tool_call = _make_tool_call_update("tc-1", "read")
 
-    result = await transport._handle_permission(options, tool_call)
+    result = await transport._handle_permission(options, "s1", tool_call)
     assert isinstance(result.outcome, AllowedOutcome)
 
 
 async def test_handle_permission_policy_deny():
     transport = StdioAcpTransport(command=["x"])
     session = Session(permissions=Permissions(permissions=[ExecutePermission(allowed=False)]))
-    transport._current_session = session
+    transport._sessions["s1"] = session
     options = _make_options("allow_once", "reject_once")
     tool_call = _make_tool_call_update("tc-1", "execute")
 
-    result = await transport._handle_permission(options, tool_call)
+    result = await transport._handle_permission(options, "s1", tool_call)
     assert isinstance(result.outcome, DeniedOutcome)
 
 
@@ -257,3 +259,41 @@ async def test_resolve_permission_pops_from_dict():
 async def test_resolve_permission_unknown_id_is_noop():
     transport = StdioAcpTransport(command=["x"])
     transport.resolve_permission("no-such-id", True)  # must not raise
+
+
+async def test_concurrent_sessions_isolate_permission_queues():
+    """Two sessions on the same transport get independent permission queues."""
+    transport = StdioAcpTransport(command=["x"])
+    s1 = Session(session_id="s1")
+    s2 = Session(session_id="s2")
+    transport._sessions["s1"] = s1
+    transport._sessions["s2"] = s2
+    transport._permission_queues["s1"] = asyncio.Queue()
+    transport._permission_queues["s2"] = asyncio.Queue()
+
+    options = _make_options("allow_once")
+    tc1 = _make_tool_call_update("tc-s1", "execute")
+    tc2 = _make_tool_call_update("tc-s2", "read")
+
+    # Fire both permission handlers concurrently
+    task1 = asyncio.create_task(transport._handle_permission(options, "s1", tc1))
+    task2 = asyncio.create_task(transport._handle_permission(options, "s2", tc2))
+    await asyncio.sleep(0)
+
+    # Each session's queue gets only its own prompt
+    p1 = transport._permission_queues["s1"].get_nowait()
+    p2 = transport._permission_queues["s2"].get_nowait()
+    assert p1.tool_call_id == "tc-s1"
+    assert p2.tool_call_id == "tc-s2"
+
+    # Queues are empty — no cross-contamination
+    assert transport._permission_queues["s1"].empty()
+    assert transport._permission_queues["s2"].empty()
+
+    # Resolve independently
+    transport.resolve_permission("tc-s1", True)
+    transport.resolve_permission("tc-s2", False)
+    r1 = await task1
+    r2 = await task2
+    assert isinstance(r1.outcome, AllowedOutcome)
+    assert isinstance(r2.outcome, DeniedOutcome)

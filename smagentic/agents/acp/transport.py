@@ -47,7 +47,7 @@ from smagentic.tool import ToolKind
 log = __import__("logging").getLogger(__name__)
 
 _PermissionHandler = Callable[
-    [list[PermissionOption], ToolCallUpdate],
+    [list[PermissionOption], str, ToolCallUpdate],
     Coroutine[Any, Any, RequestPermissionResponse],
 ]
 
@@ -63,15 +63,15 @@ def _map_tool_kind(acp_kind: str | None) -> ToolKind:
 
 class AcpClient(Client):
     def __init__(self, permission_handler: _PermissionHandler | None = None) -> None:
-        self._parts: list[str] = []
+        self._parts: dict[str, list[str]] = {}
         self._active_tool_calls: dict[str, UnifiedToolCall] = {}
         self._permission_handler = permission_handler
 
-    def reset(self) -> None:
-        self._parts.clear()
+    def reset(self, session_id: str) -> None:
+        self._parts[session_id] = []
 
-    def collected(self) -> str:
-        return "\n".join(self._parts)
+    def collected(self, session_id: str) -> str:
+        return "\n".join(self._parts.pop(session_id, []))
 
     async def session_update(
         self,
@@ -92,7 +92,7 @@ class AcpClient(Client):
         if isinstance(update, AgentMessageChunk):
             block = update.content
             if hasattr(block, "text"):
-                self._parts.append(block.text)
+                self._parts.setdefault(session_id, []).append(block.text)
         elif isinstance(update, ToolCallStart):
             self._active_tool_calls[update.tool_call_id] = UnifiedToolCall(start=update)
         elif isinstance(update, ToolCallUpdate):
@@ -110,7 +110,7 @@ class AcpClient(Client):
     ) -> RequestPermissionResponse:
         if self._permission_handler is None:
             raise NotImplementedError("No permission handler configured")
-        return await self._permission_handler(options, tool_call)
+        return await self._permission_handler(options, session_id, tool_call)
 
     async def write_text_file(
         self, content: str, path: str, session_id: str, **kwargs: Any
@@ -184,24 +184,27 @@ class StdioAcpTransport(AcpTransport):
     _client: AcpClient = PrivateAttr(default=None)  # type: ignore[assignment]
     _conn: Any | None = PrivateAttr(default=None)
     _cm: Any | None = PrivateAttr(default=None)
-    _prompt_task: asyncio.Task[None] | None = PrivateAttr(default=None)
-    _current_session: Session | None = PrivateAttr(default=None)
+    _sessions: dict[str, Session] = PrivateAttr(default_factory=dict)
+    _prompt_tasks: dict[str, asyncio.Task[None]] = PrivateAttr(default_factory=dict)
     _pending_permissions: dict[str, asyncio.Future[bool]] = PrivateAttr(default_factory=dict)
-    _permission_queue: asyncio.Queue[PermissionPrompt] = PrivateAttr(default_factory=asyncio.Queue)
+    _permission_queues: dict[str, asyncio.Queue[PermissionPrompt]] = PrivateAttr(
+        default_factory=dict
+    )
 
     def model_post_init(self, __context: Any) -> None:
         self._client = AcpClient(permission_handler=self._handle_permission)
 
     async def _handle_permission(
-        self, options: list[PermissionOption], tool_call: ToolCallUpdate
+        self, options: list[PermissionOption], session_id: str, tool_call: ToolCallUpdate
     ) -> RequestPermissionResponse:
         unified = self._client._active_tool_calls.get(tool_call.tool_call_id)
         acp_kind = unified.kind if unified else getattr(tool_call, "kind", None)
         kind = _map_tool_kind(acp_kind)
         title = (unified.title if unified else None) or getattr(tool_call, "title", None) or "Tool"
 
-        if self._current_session is not None:
-            policy = self._current_session.permissions.test(PermissionRequest(tool_kind=kind))
+        session = self._sessions.get(session_id)
+        if session is not None:
+            policy = session.permissions.test(PermissionRequest(tool_kind=kind))
             if policy is True:
                 allow_opt = next((o for o in options if o.kind == "allow_once"), options[0])
                 return RequestPermissionResponse(
@@ -221,7 +224,11 @@ class StdioAcpTransport(AcpTransport):
 
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._pending_permissions[tool_call.tool_call_id] = future
-        await self._permission_queue.put(prompt)
+        queue = self._permission_queues.get(session_id)
+        if queue is None:
+            queue = asyncio.Queue()
+            self._permission_queues[session_id] = queue
+        await queue.put(prompt)
         allowed = await future
 
         if allowed:
@@ -250,42 +257,53 @@ class StdioAcpTransport(AcpTransport):
     async def run(self, input: str, session: Session) -> str | PermissionPrompt:
         await self._ensure_connected()
         assert self._conn is not None
-        self._current_session = session
 
         if session.session_id is None:
             new_session = await self._conn.new_session(cwd=os.getcwd(), mcp_servers=[])
             session.session_id = new_session.session_id
 
-        if self._prompt_task is None:
-            self._client.reset()
-            self._prompt_task = asyncio.create_task(
+        sid = session.session_id
+        assert sid is not None
+        self._sessions[sid] = session
+
+        if sid not in self._prompt_tasks:
+            self._client.reset(sid)
+            self._prompt_tasks[sid] = asyncio.create_task(
                 self._conn.prompt(
-                    session_id=session.session_id,
+                    session_id=sid,
                     prompt=[text_block(input)],
                 )
             )
 
-        queue_waiter = asyncio.create_task(self._permission_queue.get())
+        if sid not in self._permission_queues:
+            self._permission_queues[sid] = asyncio.Queue()
+
+        prompt_task = self._prompt_tasks[sid]
+        queue_waiter = asyncio.create_task(self._permission_queues[sid].get())
         done, _ = await asyncio.wait(
-            {self._prompt_task, queue_waiter},
+            {prompt_task, queue_waiter},
             return_when=asyncio.FIRST_COMPLETED,
         )
 
-        if self._prompt_task in done:
-            self._prompt_task.result()
-            self._prompt_task = None
+        if prompt_task in done:
+            prompt_task.result()
+            del self._prompt_tasks[sid]
+            del self._sessions[sid]
+            self._permission_queues.pop(sid, None)
             queue_waiter.cancel()
-            return self._client.collected()
+            return self._client.collected(sid)
 
         # Permission prompt surfaced from queue
         return queue_waiter.result()
 
     async def close(self) -> None:
-        if self._prompt_task is not None:
-            self._prompt_task.cancel()
+        for task in self._prompt_tasks.values():
+            task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await self._prompt_task
-            self._prompt_task = None
+                await task
+        self._prompt_tasks.clear()
+        self._sessions.clear()
+        self._permission_queues.clear()
         if self._cm is not None:
             await self._cm.__aexit__(None, None, None)
             self._cm = None

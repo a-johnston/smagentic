@@ -148,17 +148,70 @@ def test_handle_run_passes_context():
         assert payload["task"]["context"] == {"key": "val"}
 
 
-def test_build_reply_steps():
-    from smagentic.cli import _build_reply_steps
+def test_handle_reply_permission_allow():
+    from smagentic.actions import PermissionAction
+    from smagentic.agents.permissions import ExecutePermission
+    from smagentic.cli import handle_reply
     from smagentic.task import PendingTaskStep
 
-    pending = PendingTaskStep(workflow_name="test-wf", state_name="ask-user", task_id="abc123")
-    next_step = _build_reply_steps(pending, "my answer", "done")
+    pending = PendingTaskStep(workflow_name="wf", state_name="work", task_id="t1")
+    action = PermissionAction(
+        task=pending,
+        permission=ExecutePermission(allowed=False),
+        tool_call_id="tc-1",
+        role="worker",
+    )
 
-    assert next_step.task_id == "abc123"
-    assert next_step.state_name == "done"
-    assert next_step.step == 1
-    assert next_step.maybe_previous.message == "my answer"  # type: ignore[union-attr]
+    get_resp = MagicMock()
+    get_resp.json.return_value = action.model_dump()
+    post_resp = MagicMock()
+    post_resp.json.return_value = {"task_id": "t1"}
+
+    with (
+        patch("niquests.get", return_value=get_resp),
+        patch("niquests.post", return_value=post_resp) as mock_post,
+    ):
+        handle_reply(_make_args(task_id="t1", message="yes", transition=None))
+        payload = json.loads(mock_post.call_args[1]["data"])
+        task = payload["task"]
+        assert task["state_name"] == "work"
+        # Context is on the finalized previous step
+        ctx = task["maybe_previous"]["context"]
+        assert ctx["_permission_tool_call_id"] == "tc-1"
+        assert ctx["_permission_allowed"] is True
+        perms = task["accumulated_permissions"]["worker"]["permissions"]
+        assert len(perms) == 1
+        assert perms[0]["allowed"] is True
+
+
+def test_handle_reply_permission_deny():
+    from smagentic.actions import PermissionAction
+    from smagentic.agents.permissions import ExecutePermission
+    from smagentic.cli import handle_reply
+    from smagentic.task import PendingTaskStep
+
+    pending = PendingTaskStep(workflow_name="wf", state_name="work", task_id="t1")
+    action = PermissionAction(
+        task=pending,
+        permission=ExecutePermission(allowed=False),
+        tool_call_id="tc-2",
+        role="worker",
+    )
+
+    get_resp = MagicMock()
+    get_resp.json.return_value = action.model_dump()
+    post_resp = MagicMock()
+    post_resp.json.return_value = {"task_id": "t1"}
+
+    with (
+        patch("niquests.get", return_value=get_resp),
+        patch("niquests.post", return_value=post_resp) as mock_post,
+    ):
+        handle_reply(_make_args(task_id="t1", message="no", transition=None))
+        payload = json.loads(mock_post.call_args[1]["data"])
+        ctx = payload["task"]["maybe_previous"]["context"]
+        assert ctx["_permission_tool_call_id"] == "tc-2"
+        assert ctx["_permission_allowed"] is False
 
 
 def test_handle_reply_single_transition_auto_selected():
