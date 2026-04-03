@@ -3,7 +3,7 @@ from smagentic.actions import StopAction, PendingAction, PermissionAction, NextA
 from smagentic.agents import AcpAgent, Agent, CommonAgent, Session
 from smagentic.config import Config
 from smagentic.context import TaskContext
-from smagentic.messages import Message
+from smagentic.messages import Message, PermissionPrompt
 from smagentic.providers import Provider
 from smagentic.runner import Runner
 from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep, TaskStep
