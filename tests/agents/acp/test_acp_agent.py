@@ -289,71 +289,58 @@ def test_acp_agent_exported_from_package():
     assert _AcpAgent is AcpAgent
 
 
-# --- PermissionRequestSignal and create_session() ---
+# --- Permission prompt normal return and resolve_permission ---
 
-import pytest  # noqa: E402
-
-from smagentic.agents.acp.acp_agent import PermissionRequestSignal  # noqa: E402
-from smagentic.agents.permissions import KindPermission  # noqa: E402
+from smagentic.agents.permissions import ExecutePermission  # noqa: E402
 from smagentic.messages import PermissionPrompt  # noqa: E402
-from smagentic.tool import ToolKind  # noqa: E402
 
 
-class _MockTransport(AcpTransport):
+class _PromptTransport(AcpTransport):
     def __init__(self, results: list) -> None:
         super().__init__()
         self._results = list(results)
         self._call_count = 0
-        self._resume_session: Session | None = None
+        self._resolved: dict[str, bool] = {}
 
     async def run(self, input: str, session: Session) -> str | PermissionPrompt:
         result = self._results[self._call_count]
         self._call_count += 1
         if session.session_id is None:
             session.session_id = "mock-session"
-        if isinstance(result, PermissionPrompt):
-            self._resume_session = session
         return result
 
     async def close(self) -> None:
         pass
 
+    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
+        self._resolved[tool_call_id] = allowed
 
-def _make_prompt() -> PermissionPrompt:
-    return PermissionPrompt(
-        tool_call_id="perm-1",
+
+async def test_acp_agent_returns_permission_prompt_in_message():
+    prompt = PermissionPrompt(
+        tool_call_id="tc-1",
         title="Bash",
-        permission=KindPermission(kind=ToolKind.Execute, allowed=False),
+        permission=ExecutePermission(allowed=False),
     )
-
-
-async def test_acp_agent_raises_permission_signal_on_prompt():
-    transport = _MockTransport(results=[_make_prompt()])
+    transport = _PromptTransport(results=[prompt])
     agent = AcpAgent(name="test", transport=transport, system_prompt="")
 
-    with pytest.raises(PermissionRequestSignal) as exc_info:
-        await agent.call([UserMessage(message="do something")])
+    response, results = await agent.call([UserMessage(message="do something")])
 
-    assert exc_info.value.prompt.tool_call_id == "perm-1"
-
-
-async def test_acp_agent_create_session_default():
-    transport = _MockTransport(results=[])
-    agent = AcpAgent(name="test", transport=transport, system_prompt="")
-    session = agent.create_session()
-    assert session.session_id is None
-    assert session.messages_sent_count == 0
+    assert results == []
+    found = response.get_content(PermissionPrompt)
+    assert len(found) == 1
+    assert found[0].tool_call_id == "tc-1"
 
 
-async def test_acp_agent_create_session_resumes():
-    transport = _MockTransport(results=[])
-    resumed = Session(session_id="sess-1", messages_sent_count=5)
-    transport._resume_session = resumed
+async def test_acp_agent_resolve_permission_delegates_to_transport():
+    prompt = PermissionPrompt(
+        tool_call_id="tc-1",
+        title="Bash",
+        permission=ExecutePermission(allowed=False),
+    )
+    transport = _PromptTransport(results=[prompt])
     agent = AcpAgent(name="test", transport=transport, system_prompt="")
 
-    session = agent.create_session()
-    assert session is resumed
-
-    # Second call returns fresh session (resume consumed)
-    session2 = agent.create_session()
-    assert session2.session_id is None
+    agent.resolve_permission("tc-1", True)
+    assert transport._resolved == {"tc-1": True}

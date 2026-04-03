@@ -5,10 +5,10 @@ from typing import Any, ClassVar
 from pydantic import Field
 
 from smagentic.actions import Action, PermissionAction
-from smagentic.agents.acp.acp_agent import PermissionRequestSignal
 from smagentic.agents.agent import Agent
 from smagentic.agents.permissions import Permissions
-from smagentic.messages import Message, UserMessage
+from smagentic.agents.session import Session
+from smagentic.messages import Message, PermissionPrompt, UserMessage
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.tool import Tool
 from smagentic.workflows.fsm.states import State
@@ -62,40 +62,55 @@ class AgentState(State):
     state_prompt: str
     transitions: list[str]
     permissions: Permissions = Field(default_factory=Permissions)
+    role: str | None = None
 
     def get_transitions(self) -> list[str]:
         return self.transitions
 
     async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep | Action:
         transition_tool = make_transition_tool(self.transitions)
+        role = self.role or self.agent.role or task.state_name
 
-        # TODO: Optionally fetch message history for the entire workflow run, maybe using a new "agent role"
-        # attribute to distinguish from the agent itself. session.session_id is the hook point for
-        # future (run_id, state_name) -> session caching.
-        session = self.agent.create_session()
-        session.permissions = self.permissions
+        # Restore session from context on re-entry after permission prompt
+        session_id = task.get_context().pop("_acp_session_id", None)
+        session = Session(session_id=session_id) if session_id else self.agent.create_session()
+
+        # Merge base permissions with accumulated permissions for this role
+        base = self.permissions.permissions
+        accumulated = task.accumulated_permissions.get(role, Permissions()).permissions
+        session.permissions = Permissions(permissions=base + accumulated)
+
         messages: list[Message] = [UserMessage(message=task.previous.message)]
 
         hints = 0
 
         while True:
-            try:
-                response, exiting_calls = await self.agent.call(
-                    messages,
-                    transition_tool,
-                    session=session,
-                )
-                transition_calls = [
-                    call for call in exiting_calls if isinstance(call.result, TransitionCall)
-                ]
-            except PermissionRequestSignal as sig:
-                prompt = sig.prompt
+            response, exiting_calls = await self.agent.call(
+                messages,
+                transition_tool,
+                session=session,
+            )
+
+            # Check for permission prompt in response content
+            prompts = response.get_content(PermissionPrompt)
+            if prompts:
+                prompt = prompts[0]
+                # Stash session_id for re-entry
+                context_updates = {"_acp_session_id": session.session_id}
+                finalized = task.finalize(message="", context_updates=context_updates)
+                pending = finalized.next_task(task.state_name)
+                # Carry forward accumulated permissions
+                pending.accumulated_permissions = task.accumulated_permissions
                 return PermissionAction(
-                    task=task,
+                    task=pending,
                     permission=prompt.permission,
                     tool_call_id=prompt.tool_call_id,
-                    role=self.agent.role,
+                    role=role,
                 )
+
+            transition_calls = [
+                call for call in exiting_calls if isinstance(call.result, TransitionCall)
+            ]
 
             if not transition_calls:
                 hints += 1

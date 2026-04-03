@@ -25,12 +25,6 @@ from smagentic.tool import Tool
 log = __import__("logging").getLogger(__name__)
 
 
-class PermissionRequestSignal(Exception):
-    def __init__(self, prompt: PermissionPrompt) -> None:
-        self.prompt = prompt
-        super().__init__(f"Permission requested: {prompt.tool_call_id}")
-
-
 def _format_messages(messages: Sequence[Message], prefix: str = "") -> str:
     parts: list[str] = []
     if prefix:
@@ -97,12 +91,8 @@ class AcpAgent(Agent):
             raise ValueError("AcpAgent requires a non-empty 'name'")
         return self
 
-    def create_session(self) -> Session:
-        resume = getattr(self.transport, "_resume_session", None)
-        if resume is not None:
-            self.transport._resume_session = None  # type: ignore[union-attr]
-            return resume
-        return Session()
+    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
+        self.transport.resolve_permission(tool_call_id, allowed)
 
     async def close(self) -> None:
         await self.transport.close()
@@ -130,7 +120,7 @@ class AcpAgent(Agent):
                 return AssistantMessage(content=[TextContent(text=f"ACP error: {exc}")]), []
 
             if isinstance(run_result, PermissionPrompt):
-                raise PermissionRequestSignal(run_result)
+                return AssistantMessage(content=[run_result]), []
             if not isinstance(run_result, str):
                 raise RuntimeError(f"Unexpected transport result type: {type(run_result)}")
             response_text = run_result

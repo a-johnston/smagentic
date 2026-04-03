@@ -2,9 +2,10 @@ import pytest
 
 from smagentic.actions import Action, NextAction, PendingAction, PermissionAction
 from smagentic.agents import CommonAgent
-from smagentic.agents.permissions import ExecutePermission
+from smagentic.agents.permissions import ExecutePermission, Permissions
 from smagentic.messages import (
     AssistantMessage,
+    PermissionPrompt,
     TextContent,
 )
 from smagentic.queue import PendingTaskStep
@@ -229,3 +230,110 @@ def test_permission_action_fields():
     assert action.permission is perm
     assert action.tool_call_id == "tc-1"
     assert action.role == "work"
+
+
+# --- AgentState permission prompt handling ---
+
+
+def _make_permission_response() -> AssistantMessage:
+    return AssistantMessage(
+        content=[
+            PermissionPrompt(
+                tool_call_id="tc-1",
+                title="Bash",
+                permission=ExecutePermission(allowed=False),
+            )
+        ]
+    )
+
+
+async def test_agent_state_returns_permission_action_on_prompt():
+    provider = MockProvider(responses=[_make_permission_response()])
+    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
+    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
+    task = _make_task()
+
+    result = await state.execute(task)
+
+    assert isinstance(result, PermissionAction)
+    assert result.tool_call_id == "tc-1"
+    assert isinstance(result.permission, ExecutePermission)
+    assert result.permission.allowed is False
+    assert result.role == "state"  # defaults to state_name
+
+
+async def test_agent_state_permission_action_uses_explicit_role():
+    provider = MockProvider(responses=[_make_permission_response()])
+    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
+    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"], role="worker")
+    task = _make_task()
+
+    result = await state.execute(task)
+
+    assert isinstance(result, PermissionAction)
+    assert result.role == "worker"
+
+
+async def test_agent_state_permission_stashes_session_id():
+    provider = MockProvider(responses=[_make_permission_response()])
+    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
+    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
+    task = _make_task()
+
+    result = await state.execute(task)
+
+    assert isinstance(result, PermissionAction)
+    # Session_id should be stashed in the task context
+    ctx = result.task.get_context()
+    assert "_acp_session_id" in ctx
+
+
+async def test_agent_state_strips_session_id_on_reentry():
+    """On re-entry, _acp_session_id is consumed and not passed through."""
+    # First call returns permission prompt
+    provider = MockProvider(
+        responses=[
+            _make_permission_response(),
+            make_transition_response("done", "finished"),
+        ]
+    )
+    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
+    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
+    task = _make_task()
+
+    # First execute — returns PermissionAction
+    perm_action = await state.execute(task)
+    assert isinstance(perm_action, PermissionAction)
+
+    # Re-enter with the same task (simulating permission resolution)
+    reentry_task = perm_action.task
+    result = await state.execute(reentry_task)
+
+    # Should have transitioned
+    assert isinstance(result, PendingTaskStep)
+    assert result.state_name == "done"
+    # Context should NOT contain _acp_session_id (stripped on read)
+    assert "_acp_session_id" not in reentry_task.get_context()
+
+
+async def test_agent_state_merges_accumulated_permissions():
+    """Accumulated permissions are merged with base permissions on session."""
+    provider = MockProvider(responses=[_make_permission_response()])
+    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
+    state = AgentState(
+        agent=agent,
+        state_prompt="do work",
+        transitions=["done"],
+        permissions=Permissions(permissions=[ExecutePermission(allowed=False)]),
+    )
+    task = _make_task()
+    # Add accumulated permission that overrides the base deny
+    task.accumulated_permissions["state"] = Permissions(
+        permissions=[ExecutePermission(allowed=True)]
+    )
+
+    result = await state.execute(task)
+
+    assert isinstance(result, PermissionAction)
+    # The accumulated permissions should be carried forward
+    assert "state" in result.task.accumulated_permissions

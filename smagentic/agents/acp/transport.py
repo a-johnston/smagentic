@@ -170,6 +170,9 @@ class AcpTransport(MagicModel, abstract=True):
     async def run(self, input: str, session: Session) -> str | PermissionPrompt:
         raise NotImplementedError
 
+    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
+        pass
+
     @abstractmethod
     async def close(self) -> None:
         raise NotImplementedError
