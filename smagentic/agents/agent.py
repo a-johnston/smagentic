@@ -26,6 +26,9 @@ class Agent(NamedMagicModel, abstract=True, default="common"):
     system_prompt: str = Field(default="")
     role: str = Field(default="")
 
+    def create_session(self) -> Session:
+        return Session()
+
     @abstractmethod
     async def call(
         self,

@@ -7,9 +7,8 @@ from typing import Any, Self
 
 from pydantic import model_validator
 
-from smagentic.agents.acp.transport import AcpTransport
+from smagentic.agents.acp.transport import AcpTransport, PermissionPrompt
 from smagentic.agents.agent import Agent
-from smagentic.agents.permissions import Permissions
 from smagentic.agents.session import Session
 from smagentic.messages import (
     AssistantMessage,
@@ -23,6 +22,12 @@ from smagentic.messages import (
 from smagentic.tool import Tool
 
 log = __import__("logging").getLogger(__name__)
+
+
+class PermissionRequestSignal(Exception):
+    def __init__(self, prompt: PermissionPrompt) -> None:
+        self.prompt = prompt
+        super().__init__(f"Permission requested: {prompt.permission_id}")
 
 
 def _format_messages(messages: Sequence[Message], prefix: str = "") -> str:
@@ -91,6 +96,13 @@ class AcpAgent(Agent):
             raise ValueError("AcpAgent requires a non-empty 'name'")
         return self
 
+    def create_session(self) -> Session:
+        resume = getattr(self.transport, "_resume_session", None)
+        if resume is not None:
+            self.transport._resume_session = None  # type: ignore[union-attr]
+            return resume
+        return Session()
+
     async def close(self) -> None:
         await self.transport.close()
 
@@ -99,10 +111,8 @@ class AcpAgent(Agent):
         messages: list[Message],
         *extra_tools: Tool,
         session: Session | None = None,
-        permissions: Permissions | None = None,
     ) -> tuple[AssistantMessage, list[ToolResult]]:
         session = session or Session()
-        permissions = permissions or Permissions()
         all_tools = list(extra_tools)
         tool_map = {t.name: t for t in all_tools}
 
@@ -118,8 +128,10 @@ class AcpAgent(Agent):
                 log.exception("ACP transport run failed")
                 return AssistantMessage(content=[TextContent(text=f"ACP error: {exc}")]), []
 
+            if isinstance(run_result, PermissionPrompt):
+                raise PermissionRequestSignal(run_result)
             if not isinstance(run_result, str):
-                raise RuntimeError("AcpAgent does not support permission prompt mode")
+                raise RuntimeError(f"Unexpected transport result type: {type(run_result)}")
             response_text = run_result
             response = AssistantMessage(content=[TextContent(text=response_text)])
             messages.append(response)

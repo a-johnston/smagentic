@@ -287,3 +287,78 @@ def test_acp_agent_exported_from_package():
     from smagentic import AcpAgent as _AcpAgent  # noqa: PLC0415
 
     assert _AcpAgent is AcpAgent
+
+
+# --- PermissionRequestSignal and create_session() ---
+
+from unittest.mock import MagicMock  # noqa: E402
+
+import pytest  # noqa: E402
+from acp.interfaces import PermissionOption, ToolCallUpdate  # noqa: E402
+
+from smagentic.agents.acp.acp_agent import PermissionRequestSignal  # noqa: E402
+from smagentic.agents.acp.transport import PermissionPrompt  # noqa: E402
+from smagentic.tool import ToolKind  # noqa: E402
+
+
+class _MockTransport(AcpTransport):
+    def __init__(self, results: list) -> None:
+        super().__init__()
+        self._results = list(results)
+        self._call_count = 0
+        self._resume_session: Session | None = None
+
+    async def run(self, input: str, session: Session) -> str | PermissionPrompt:
+        result = self._results[self._call_count]
+        self._call_count += 1
+        if session.session_id is None:
+            session.session_id = "mock-session"
+        if isinstance(result, PermissionPrompt):
+            self._resume_session = session
+        return result
+
+    async def close(self) -> None:
+        pass
+
+
+def _make_prompt() -> PermissionPrompt:
+    return PermissionPrompt(
+        permission_id="perm-1",
+        title="Bash",
+        kind=ToolKind.Execute,
+        options=[PermissionOption(kind="allow_once", name="allow once", option_id="opt-1")],
+        tool_call=MagicMock(spec=ToolCallUpdate),
+        _resolve=lambda opt: None,
+    )
+
+
+async def test_acp_agent_raises_permission_signal_on_prompt():
+    transport = _MockTransport(results=[_make_prompt()])
+    agent = AcpAgent(name="test", transport=transport, system_prompt="")
+
+    with pytest.raises(PermissionRequestSignal) as exc_info:
+        await agent.call([UserMessage(message="do something")])
+
+    assert exc_info.value.prompt.permission_id == "perm-1"
+
+
+async def test_acp_agent_create_session_default():
+    transport = _MockTransport(results=[])
+    agent = AcpAgent(name="test", transport=transport, system_prompt="")
+    session = agent.create_session()
+    assert session.session_id is None
+    assert session.messages_sent_count == 0
+
+
+async def test_acp_agent_create_session_resumes():
+    transport = _MockTransport(results=[])
+    resumed = Session(session_id="sess-1", messages_sent_count=5)
+    transport._resume_session = resumed
+    agent = AcpAgent(name="test", transport=transport, system_prompt="")
+
+    session = agent.create_session()
+    assert session is resumed
+
+    # Second call returns fresh session (resume consumed)
+    session2 = agent.create_session()
+    assert session2.session_id is None
