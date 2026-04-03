@@ -34,7 +34,12 @@ class StateMachineWorkflow(Workflow):
             raise ValueError(f"State {step.state_name} not defined in workflow {self.name}")
 
         state = self.states[step.state_name]
-        next_step = await state.execute(step)
+        result = await state.execute(step)
+
+        if isinstance(result, Action):
+            return result
+
+        next_step = result
         next_state = self.states[next_step.state_name]
 
         if isinstance(next_step, FinalizedTaskStep):

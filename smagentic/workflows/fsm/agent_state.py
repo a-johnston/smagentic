@@ -4,9 +4,10 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
+from smagentic.actions import Action, PermissionAction
+from smagentic.agents.acp.acp_agent import PermissionRequestSignal
 from smagentic.agents.agent import Agent
 from smagentic.agents.permissions import Permissions
-from smagentic.agents.session import Session
 from smagentic.messages import Message, UserMessage
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.tool import Tool
@@ -65,23 +66,38 @@ class AgentState(State):
     def get_transitions(self) -> list[str]:
         return self.transitions
 
-    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep:
+    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep | Action:
         transition_tool = make_transition_tool(self.transitions)
 
         # TODO: Optionally fetch message history for the entire workflow run, maybe using a new "agent role"
         # attribute to distinguish from the agent itself. session.session_id is the hook point for
         # future (run_id, state_name) -> session caching.
-        session = Session(permissions=self.permissions)
+        session = self.agent.create_session()
+        session.permissions = self.permissions
         messages: list[Message] = [UserMessage(message=task.previous.message)]
 
         hints = 0
 
         while True:
-            response, transition_calls = await self.agent.call(
-                messages,
-                transition_tool,
-                session=session,
-            )
+            try:
+                response, transition_calls = await self.agent.call(
+                    messages,
+                    transition_tool,
+                    session=session,
+                )
+            except PermissionRequestSignal as sig:
+                prompt = sig.prompt
+                action = PermissionAction(
+                    task=task,
+                    permission_id=prompt.permission_id,
+                    prompt=f"{prompt.title} requests permission",
+                    options=[
+                        {"kind": o.kind, "name": o.name, "option_id": o.option_id}
+                        for o in prompt.options
+                    ],
+                )
+                action._resolve = prompt.resolve
+                return action
 
             if not transition_calls:
                 hints += 1
