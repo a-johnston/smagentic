@@ -36,7 +36,6 @@ class PermissionAction(Action):
         return id(self)
 
     def resolve(self, option_id: str | None = None) -> None:
-        """Approve with option_id, or pass None to deny."""
         if self._resolve is None:
             raise RuntimeError("PermissionAction has no resolve handler")
         self._resolve(option_id)
