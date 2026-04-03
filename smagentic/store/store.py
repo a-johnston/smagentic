@@ -1,7 +1,7 @@
 from abc import abstractmethod
 from typing import Any, Self
 
-from smagentic.actions import Action, NextAction, PendingAction, StopAction
+from smagentic.actions import Action, NextAction, PendingAction, PermissionAction, StopAction
 from smagentic.magic import MagicModel
 
 
@@ -10,6 +10,8 @@ def status_from_action(action: Action) -> str:
         return "running"
     if isinstance(action, PendingAction):
         return "pending_input"
+    if isinstance(action, PermissionAction):
+        return "pending_permission"
     if isinstance(action, StopAction):
         return "error" if action.task.exception else "success"
     return "running"

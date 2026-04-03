@@ -1,4 +1,4 @@
-from smagentic.actions import NextAction, PendingAction, StopAction
+from smagentic.actions import NextAction, PendingAction, PermissionAction, StopAction
 from smagentic.store import MemoryTaskStore, status_from_action
 from smagentic.task import InitialTaskStep, PendingTaskStep
 
@@ -67,3 +67,8 @@ def test_status_error():
     except ValueError as e:
         finalized = _pending().finalize("err", exception=e)
     assert status_from_action(StopAction(task=finalized)) == "error"
+
+
+def test_status_pending_permission():
+    action = PermissionAction(task=_pending(), permission_id="perm-1", prompt="x", options=[])
+    assert status_from_action(action) == "pending_permission"

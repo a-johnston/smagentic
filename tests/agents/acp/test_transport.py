@@ -131,38 +131,6 @@ def _make_permission_options(*kinds: PermissionOptionKind) -> list[PermissionOpt
     ]
 
 
-# async def test_allow_mode_approves_with_allow_once():
-#     transport = StdioAcpTransport(command=["node", "agent.js"])
-#     options = _make_permission_options("allow_once", "allow_always", "reject_once")
-#     tool_call = MagicMock(spec=ToolCallUpdate)
-
-#     response = await transport._handle_permission(options, tool_call)
-
-#     assert isinstance(response.outcome, AllowedOutcome)
-#     assert response.outcome.option_id == "opt-allow_once"
-
-
-# async def test_allow_mode_falls_back_when_no_allow_once():
-#     transport = StdioAcpTransport(command=["node", "agent.js"])
-#     options = _make_permission_options("allow_always", "reject_once")
-#     tool_call = MagicMock(spec=ToolCallUpdate)
-
-#     response = await transport._handle_permission(options, tool_call)
-
-#     assert isinstance(response.outcome, AllowedOutcome)
-#     assert response.outcome.option_id == "opt-allow_always"
-
-
-async def test_default_denied_outcome():
-    transport = StdioAcpTransport(command=["node", "agent.js"], permission_mode="deny")
-    options = _make_permission_options("allow_once", "reject_once")
-    tool_call = MagicMock(spec=ToolCallUpdate, tool_call_id="tc-0")
-
-    response = await transport._handle_permission(options, tool_call)
-
-    assert isinstance(response.outcome, DeniedOutcome)
-
-
 async def test_collector_without_handler_raises():
     with pytest.raises(NotImplementedError):
         await AcpClient().request_permission(options=[], session_id="s", tool_call=MagicMock())
@@ -232,8 +200,7 @@ async def test_permission_prompt_without_handler_raises():
 
 
 async def test_handle_permission_policy_allow():
-    """Policy allow bypasses permission_mode."""
-    transport = StdioAcpTransport(command=["x"], permission_mode="deny")
+    transport = StdioAcpTransport(command=["x"])
     session = Session(permissions=Permissions(permissions=[ReadPermission(allowed=True)]))
     transport._current_session = session
     options = _make_options("allow_once", "reject_once")
@@ -244,8 +211,7 @@ async def test_handle_permission_policy_allow():
 
 
 async def test_handle_permission_policy_deny():
-    """Policy deny bypasses permission_mode."""
-    transport = StdioAcpTransport(command=["x"], permission_mode="allow")
+    transport = StdioAcpTransport(command=["x"])
     session = Session(permissions=Permissions(permissions=[ExecutePermission(allowed=False)]))
     transport._current_session = session
     options = _make_options("allow_once", "reject_once")
@@ -256,8 +222,7 @@ async def test_handle_permission_policy_deny():
 
 
 async def test_handle_permission_prompt_mode_creates_future():
-    """In prompt mode with no policy match, _handle_permission awaits a Future."""
-    transport = StdioAcpTransport(command=["x"], permission_mode="prompt")
+    transport = StdioAcpTransport(command=["x"])
     session = Session()
     transport._current_session = session
     options = _make_options("allow_once")
@@ -284,7 +249,7 @@ async def test_handle_permission_prompt_mode_creates_future():
 
 
 async def test_resolve_permission_fulfils_future_and_clears_state():
-    transport = StdioAcpTransport(command=["x"], permission_mode="prompt")
+    transport = StdioAcpTransport(command=["x"])
     loop = asyncio.get_running_loop()
     transport._pending_permission = loop.create_future()
     transport._pending_permission_request = MagicMock()

@@ -80,11 +80,14 @@ class AgentState(State):
 
         while True:
             try:
-                response, transition_calls = await self.agent.call(
+                response, exiting_calls = await self.agent.call(
                     messages,
                     transition_tool,
                     session=session,
                 )
+                transition_calls = [
+                    call for call in exiting_calls if isinstance(call.result, TransitionCall)
+                ]
             except PermissionRequestSignal as sig:
                 prompt = sig.prompt
                 action = PermissionAction(

@@ -5,7 +5,7 @@ from abc import abstractmethod
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from typing import Any, Literal
+from typing import Any
 
 from acp import (
     CreateTerminalResponse,
@@ -193,7 +193,6 @@ class AcpTransport(MagicModel, abstract=True):
 
 class StdioAcpTransport(AcpTransport):
     command: list[str]
-    permission_mode: Literal["allow", "deny", "prompt"] = "allow"
 
     _client: AcpClient = PrivateAttr(default=None)  # type: ignore[assignment]
     _conn: Any | None = PrivateAttr(default=None)
@@ -227,14 +226,6 @@ class StdioAcpTransport(AcpTransport):
                 )
             elif policy is False:
                 return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
-
-        if self.permission_mode == "deny":
-            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
-        if self.permission_mode == "allow":
-            allow_opt = next((o for o in options if o.kind == "allow_once"), options[0])
-            return RequestPermissionResponse(
-                outcome=AllowedOutcome(outcome="selected", option_id=allow_opt.option_id)
-            )
 
         permission_id = f"perm-{tool_call.tool_call_id}"
         self._pending_permission_request = PermissionPrompt(
@@ -287,18 +278,6 @@ class StdioAcpTransport(AcpTransport):
             new_session = await self._conn.new_session(cwd=os.getcwd(), mcp_servers=[])
             session.session_id = new_session.session_id
 
-        if self.permission_mode == "prompt":
-            return await self._run_with_permissions(input, session)
-
-        self._client.reset()
-        await self._conn.prompt(
-            session_id=session.session_id,
-            prompt=[text_block(input)],
-        )
-        return self._client.collected()
-
-    async def _run_with_permissions(self, input: str, session: Session) -> str | PermissionPrompt:
-        assert self._conn is not None
         if self._prompt_task is None:
             self._client.reset()
             self._permission_event.clear()
