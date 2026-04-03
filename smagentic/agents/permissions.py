@@ -19,8 +19,6 @@ class Permission(MagicModel, abstract=True):
 
 
 class KindPermission(Permission):
-    """Matches permission requests by exact tool kind."""
-
     kind: ToolKind
 
     def matches(self, request: PermissionRequest) -> bool:

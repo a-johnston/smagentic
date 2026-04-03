@@ -1,4 +1,6 @@
 from smagentic.agents.permissions import (
+    EditPermission,
+    ExecutePermission,
     KindPermission,
     PermissionRequest,
     Permissions,
@@ -24,16 +26,12 @@ def test_read_permission_matches_read():
 
 
 def test_edit_permission_matches_edit():
-    from smagentic.agents.permissions import EditPermission
-
     p = EditPermission(allowed=True)
     assert p.matches(_req(ToolKind.Edit))
     assert not p.matches(_req(ToolKind.Read))
 
 
 def test_execute_permission_matches_execute():
-    from smagentic.agents.permissions import ExecutePermission
-
     p = ExecutePermission(allowed=True)
     assert p.matches(_req(ToolKind.Execute))
     assert not p.matches(_req(ToolKind.Read))
