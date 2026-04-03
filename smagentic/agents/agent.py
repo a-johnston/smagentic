@@ -29,6 +29,9 @@ class Agent(NamedMagicModel, abstract=True, default="common"):
     def create_session(self) -> Session:
         return Session()
 
+    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
+        pass
+
     @abstractmethod
     async def call(
         self,

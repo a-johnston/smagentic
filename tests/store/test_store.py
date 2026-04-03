@@ -1,4 +1,5 @@
 from smagentic.actions import NextAction, PendingAction, PermissionAction, StopAction
+from smagentic.agents.permissions import ExecutePermission
 from smagentic.store import MemoryTaskStore, status_from_action
 from smagentic.task import InitialTaskStep, PendingTaskStep
 
@@ -70,5 +71,10 @@ def test_status_error():
 
 
 def test_status_pending_permission():
-    action = PermissionAction(task=_pending(), permission_id="perm-1", prompt="x", options=[])
+    action = PermissionAction(
+        task=_pending(),
+        permission=ExecutePermission(allowed=False),
+        tool_call_id="tc-1",
+        role="work",
+    )
     assert status_from_action(action) == "pending_permission"

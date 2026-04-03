@@ -1,7 +1,4 @@
-from collections.abc import Callable
-
-from pydantic import Field, PrivateAttr
-
+from smagentic.agents.permissions import Permission
 from smagentic.magic import MagicModel
 from smagentic.task import FinalizedTaskStep, PendingTaskStep, TaskStep
 
@@ -22,23 +19,9 @@ class PendingAction(Action):
 
 class PermissionAction(Action):
     task: PendingTaskStep
-    permission_id: str
-    prompt: str = ""
-    options: list[dict[str, str]] = Field(default_factory=list)
-    _resolve: Callable[[str | None], None] | None = PrivateAttr(default=None)
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, PermissionAction):
-            return NotImplemented
-        return self.model_dump() == other.model_dump()
-
-    def __hash__(self) -> int:
-        return id(self)
-
-    def resolve(self, option_id: str | None = None) -> None:
-        if self._resolve is None:
-            raise RuntimeError("PermissionAction has no resolve handler")
-        self._resolve(option_id)
+    permission: Permission
+    tool_call_id: str
+    role: str
 
 
 class StopAction(Action):
