@@ -2,6 +2,7 @@ from typing import Any, Literal, Self
 
 from pydantic import Field
 
+from smagentic.agents.permissions import Permissions
 from smagentic.magic import MagicModel
 from smagentic.util import format_exc, uuid_str
 
@@ -25,6 +26,8 @@ class TaskStep(MagicModel, abstract=True):
 
 
 class PendingTaskStep(TaskStep):
+    accumulated_permissions: dict[str, Permissions] = Field(default_factory=dict)
+
     def get_context(self) -> dict[str, Any]:
         return self.maybe_previous.context if self.maybe_previous else {}
 

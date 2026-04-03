@@ -2,6 +2,7 @@ from typing import Annotated, Any
 
 from pydantic import Field, PlainSerializer
 
+from smagentic.agents.permissions import Permission
 from smagentic.magic import MagicModel
 from smagentic.util import to_json_str
 
@@ -18,6 +19,12 @@ class ToolCall(Content):
     id: str
     name: str
     kwargs: dict[str, Any]
+
+
+class PermissionPrompt(Content):
+    tool_call_id: str
+    title: str
+    permission: Permission
 
 
 class ToolResult(MagicModel):
