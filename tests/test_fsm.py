@@ -1,6 +1,6 @@
 import pytest
 
-from smagentic.actions import Action, NextAction, PendingAction
+from smagentic.actions import Action, NextAction, PendingAction, PermissionAction
 from smagentic.agents import CommonAgent
 from smagentic.messages import (
     AssistantMessage,
@@ -200,3 +200,35 @@ def test_smw_validates_transition_targets():
                 ),
             },
         )
+
+
+def test_permission_action_roundtrip():
+    task = _make_task()
+    action = PermissionAction(
+        task=task,
+        permission_id="perm-123",
+        prompt="Bash requests permission",
+        options=[{"kind": "allow_once", "name": "allow once", "option_id": "opt-1"}],
+    )
+    assert_magic_roundtrip(Action, action)
+
+
+def test_permission_action_resolve():
+    task = _make_task()
+    called_with: list[str | None] = []
+    action = PermissionAction(
+        task=task,
+        permission_id="perm-123",
+        prompt="Bash requests permission",
+        options=[{"kind": "allow_once", "name": "allow once", "option_id": "opt-1"}],
+    )
+    action._resolve = lambda opt: called_with.append(opt)
+    action.resolve("opt-1")
+    assert called_with == ["opt-1"]
+
+
+def test_permission_action_resolve_without_handler_raises():
+    task = _make_task()
+    action = PermissionAction(task=task, permission_id="p", prompt="", options=[])
+    with pytest.raises(RuntimeError, match="no resolve handler"):
+        action.resolve()
