@@ -15,8 +15,7 @@ from smagentic.workflows.fsm import (
     TerminalState,
     UserState,
 )
-
-from .helpers import MockProvider, assert_magic_roundtrip, make_transition_response
+from tests.helpers import MockProvider, assert_magic_roundtrip, make_transition_response
 
 
 def _make_task() -> PendingTaskStep:

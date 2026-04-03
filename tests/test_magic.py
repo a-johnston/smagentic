@@ -4,8 +4,7 @@ from unittest import TestCase
 from pydantic import Field, ValidationError
 
 from smagentic.magic import DEFAULT_ATTR, MagicModel, NamedMagicModel
-
-from .helpers import unpack_validation_error
+from tests.helpers import unpack_validation_error
 
 
 class A(MagicModel, abstract=True):

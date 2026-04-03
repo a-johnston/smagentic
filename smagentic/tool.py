@@ -1,6 +1,7 @@
 import inspect
 import re
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Annotated, Any, overload
 
 from pydantic import (
@@ -11,6 +12,17 @@ from pydantic import (
 
 from smagentic.magic import NamedMagicModel
 from smagentic.util import get_fqn, import_from_module
+
+
+class ToolKind(StrEnum):
+    Read = "read"
+    Edit = "edit"
+    Delete = "delete"
+    Move = "move"
+    Search = "search"
+    Execute = "execute"
+    Fetch = "fetch"
+    Other = "other"
 
 
 def _parse_docstring(doc: str | None) -> tuple[str, dict[str, str]]:
@@ -39,7 +51,7 @@ def _parse_docstring(doc: str | None) -> tuple[str, dict[str, str]]:
                 continue
             # "param (type): description"  or  "param: description"
             parts = re.split(r"(?:\([^)]*\)|:)\s*", stripped, maxsplit=1)
-            if len(parts) == 2 and parts[0] and not parts[0].startswith(" "):  # noqa: SIM108
+            if len(parts) == 2 and parts[0] and not parts[0].startswith(" "):
                 last_arg = parts[0].strip()
                 arg_descriptions[last_arg] = parts[1].strip()
             elif last_arg:
@@ -56,6 +68,7 @@ ToolFn = Callable[..., Any]
 class Tool(NamedMagicModel):
     description: str
     parameters: dict[str, Any]  # JSON Schema object
+    kind: ToolKind = Field(default=ToolKind.Other)
     handler: Annotated[str | ToolFn, PlainSerializer(get_fqn)]
     return_to_workflow: bool = Field(default=False)
 

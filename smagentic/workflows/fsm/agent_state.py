@@ -2,7 +2,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, ClassVar
 
+from pydantic import Field
+
 from smagentic.agents.agent import Agent
+from smagentic.agents.permissions import Permissions
 from smagentic.agents.session import Session
 from smagentic.messages import Message, UserMessage
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
@@ -57,6 +60,7 @@ class AgentState(State):
     agent: Agent
     state_prompt: str
     transitions: list[str]
+    permissions: Permissions = Field(default_factory=Permissions)
 
     def get_transitions(self) -> list[str]:
         return self.transitions
@@ -67,14 +71,16 @@ class AgentState(State):
         # TODO: Optionally fetch message history for the entire workflow run, maybe using a new "agent role"
         # attribute to distinguish from the agent itself. session.session_id is the hook point for
         # future (run_id, state_name) -> session caching.
-        session = Session()
+        session = Session(permissions=self.permissions)
         messages: list[Message] = [UserMessage(message=task.previous.message)]
 
         hints = 0
 
         while True:
             response, transition_calls = await self.agent.call(
-                messages, transition_tool, session=session
+                messages,
+                transition_tool,
+                session=session,
             )
 
             if not transition_calls:

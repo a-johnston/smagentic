@@ -9,6 +9,7 @@ from pydantic import model_validator
 
 from smagentic.agents.acp.transport import AcpTransport
 from smagentic.agents.agent import Agent
+from smagentic.agents.permissions import Permissions
 from smagentic.agents.session import Session
 from smagentic.messages import (
     AssistantMessage,
@@ -94,27 +95,32 @@ class AcpAgent(Agent):
         await self.transport.close()
 
     async def call(
-        self, messages: list[Message], *extra_tools: Tool, session: Session | None = None
+        self,
+        messages: list[Message],
+        *extra_tools: Tool,
+        session: Session | None = None,
+        permissions: Permissions | None = None,
     ) -> tuple[AssistantMessage, list[ToolResult]]:
-        _session = session or Session()
+        session = session or Session()
+        permissions = permissions or Permissions()
         all_tools = list(extra_tools)
         tool_map = {t.name: t for t in all_tools}
 
         while True:
             prefix_parts = [p for p in [self.system_prompt, _build_tool_preamble(all_tools)] if p]
             prefix = "\n\n".join(prefix_parts)
-            new_messages = messages[_session.messages_sent_count :]
+            new_messages = messages[session.messages_sent_count :]
             run_input = _format_messages(new_messages, prefix=prefix)
 
             try:
-                response_text = await self.transport.run(run_input, _session)
+                response_text = await self.transport.run(run_input, session)
             except Exception as exc:
                 log.exception("ACP transport run failed")
                 return AssistantMessage(content=[TextContent(text=f"ACP error: {exc}")]), []
 
             response = AssistantMessage(content=[TextContent(text=response_text)])
             messages.append(response)
-            _session.messages_sent_count = len(messages)
+            session.messages_sent_count = len(messages)
 
             parsed = _parse_tool_call_line(response_text)
             if parsed is None:
@@ -122,7 +128,7 @@ class AcpAgent(Agent):
 
             name, kwargs = parsed
             tool = tool_map.get(name)
-            call_id = f"acp-{_session.messages_sent_count}"
+            call_id = f"acp-{session.messages_sent_count}"
 
             if tool is None:
                 error_result = ToolResult(

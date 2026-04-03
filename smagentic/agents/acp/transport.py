@@ -1,7 +1,7 @@
 import os
 from abc import abstractmethod
 from collections.abc import Callable, Coroutine
-from typing import Any, Literal
+from typing import Any
 
 from acp import (
     CreateTerminalResponse,
@@ -27,9 +27,14 @@ from acp.interfaces import (
     UsageUpdate,
     UserMessageChunk,
 )
-from acp.schema import AllowedOutcome, DeniedOutcome, EnvVariable, RequestPermissionResponse
+from acp.schema import (
+    DeniedOutcome,
+    EnvVariable,
+    RequestPermissionResponse,
+)
 from pydantic import PrivateAttr
 
+from smagentic.agents.acp.unified_tool_call import UnifiedToolCall
 from smagentic.agents.session import Session
 from smagentic.magic import MagicModel
 
@@ -50,6 +55,7 @@ class AcpClient(Client):
 
     def __init__(self, permission_handler: _PermissionHandler | None = None) -> None:
         self._parts: list[str] = []
+        self._active_tool_calls: dict[str, UnifiedToolCall] = {}
         self._permission_handler = permission_handler
 
     def reset(self) -> None:
@@ -80,6 +86,13 @@ class AcpClient(Client):
             block = update.content
             if hasattr(block, "text"):
                 self._parts.append(block.text)
+        elif isinstance(update, ToolCallStart):
+            self._active_tool_calls[update.tool_call_id] = UnifiedToolCall(start=update)
+        elif isinstance(update, ToolCallUpdate):
+            if update.status in {"completed", "failed"}:
+                self._active_tool_calls.pop(update.tool_call_id, None)
+            else:
+                self._active_tool_calls[update.tool_call_id].update(update)
 
     async def request_permission(
         self,
@@ -161,7 +174,6 @@ class AcpTransport(MagicModel, abstract=True):
 
 class StdioAcpTransport(AcpTransport):
     command: list[str]
-    permission_mode: Literal["allow", "deny"] = "allow"
 
     _client: AcpClient = PrivateAttr(default=None)  # type: ignore[assignment]
     _conn: Any | None = PrivateAttr(default=None)
@@ -173,13 +185,12 @@ class StdioAcpTransport(AcpTransport):
     async def _handle_permission(
         self, options: list[PermissionOption], tool_call: ToolCallUpdate
     ) -> RequestPermissionResponse:
-        if self.permission_mode == "deny":
-            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
         # allow: prefer allow_once to avoid persisting changes to Claude's settings
-        allow_opt = next((o for o in options if o.kind == "allow_once"), options[0])
-        return RequestPermissionResponse(
-            outcome=AllowedOutcome(outcome="selected", option_id=allow_opt.option_id)
-        )
+        # allow_opt = next((o for o in options if o.kind == "allow_once"), options[0])
+        # return RequestPermissionResponse(
+        #     outcome=AllowedOutcome(outcome="selected", option_id=allow_opt.option_id)
+        # )
 
     async def _ensure_connected(self) -> None:
         if self._conn is not None:

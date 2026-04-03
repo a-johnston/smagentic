@@ -8,8 +8,7 @@ from smagentic.messages import (
     UserMessage,
 )
 from smagentic.tool import Tool
-
-from .helpers import MockProvider
+from tests.helpers import MockProvider
 
 
 async def test_agent_single_call_no_tools():

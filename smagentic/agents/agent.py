@@ -28,7 +28,10 @@ class Agent(NamedMagicModel, abstract=True, default="common"):
 
     @abstractmethod
     async def call(
-        self, messages: list[Message], *extra_tools: Tool, session: Session | None = None
+        self,
+        messages: list[Message],
+        *extra_tools: Tool,
+        session: Session | None = None,
     ) -> tuple[AssistantMessage, list[ToolResult]]:
         raise NotImplementedError
 
@@ -49,7 +52,10 @@ class CommonAgent(Agent):
         ]
 
     async def call(
-        self, messages: list[Message], *extra_tools: Tool, session: Session | None = None
+        self,
+        messages: list[Message],
+        *extra_tools: Tool,
+        session: Session | None = None,
     ) -> tuple[AssistantMessage, list[ToolResult]]:
         """Run the agent and return its message along with any tool calls which returns to the
         executing workflow. Normal tools are evaluated and the agent cycle runs until it either

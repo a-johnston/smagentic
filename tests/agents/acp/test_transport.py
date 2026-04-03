@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from acp.interfaces import PermissionOption, RequestPermissionResponse, ToolCallUpdate
-from acp.schema import AllowedOutcome, DeniedOutcome, PermissionOptionKind
+from acp.schema import DeniedOutcome, PermissionOptionKind
 
 from smagentic.agents.acp.transport import AcpClient, StdioAcpTransport
 from smagentic.agents.session import Session
@@ -123,30 +123,30 @@ def _make_permission_options(*kinds: PermissionOptionKind) -> list[PermissionOpt
     ]
 
 
-async def test_allow_mode_approves_with_allow_once():
+# async def test_allow_mode_approves_with_allow_once():
+#     transport = StdioAcpTransport(command=["node", "agent.js"])
+#     options = _make_permission_options("allow_once", "allow_always", "reject_once")
+#     tool_call = MagicMock(spec=ToolCallUpdate)
+
+#     response = await transport._handle_permission(options, tool_call)
+
+#     assert isinstance(response.outcome, AllowedOutcome)
+#     assert response.outcome.option_id == "opt-allow_once"
+
+
+# async def test_allow_mode_falls_back_when_no_allow_once():
+#     transport = StdioAcpTransport(command=["node", "agent.js"])
+#     options = _make_permission_options("allow_always", "reject_once")
+#     tool_call = MagicMock(spec=ToolCallUpdate)
+
+#     response = await transport._handle_permission(options, tool_call)
+
+#     assert isinstance(response.outcome, AllowedOutcome)
+#     assert response.outcome.option_id == "opt-allow_always"
+
+
+async def test_default_denied_outcome():
     transport = StdioAcpTransport(command=["node", "agent.js"])
-    options = _make_permission_options("allow_once", "allow_always", "reject_once")
-    tool_call = MagicMock(spec=ToolCallUpdate)
-
-    response = await transport._handle_permission(options, tool_call)
-
-    assert isinstance(response.outcome, AllowedOutcome)
-    assert response.outcome.option_id == "opt-allow_once"
-
-
-async def test_allow_mode_falls_back_when_no_allow_once():
-    transport = StdioAcpTransport(command=["node", "agent.js"])
-    options = _make_permission_options("allow_always", "reject_once")
-    tool_call = MagicMock(spec=ToolCallUpdate)
-
-    response = await transport._handle_permission(options, tool_call)
-
-    assert isinstance(response.outcome, AllowedOutcome)
-    assert response.outcome.option_id == "opt-allow_always"
-
-
-async def test_deny_mode_returns_denied_outcome():
-    transport = StdioAcpTransport(command=["node", "agent.js"], permission_mode="deny")
     options = _make_permission_options("allow_once", "reject_once")
     tool_call = MagicMock(spec=ToolCallUpdate)
 

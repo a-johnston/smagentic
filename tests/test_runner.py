@@ -4,8 +4,7 @@ from smagentic import CommonAgent, Runner
 from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.task import InitialTaskStep
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState, UserState
-
-from .helpers import MockProvider, make_transition_response
+from tests.helpers import MockProvider, make_transition_response
 
 
 @pytest.mark.asyncio
