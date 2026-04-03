@@ -3,8 +3,6 @@ import contextlib
 import os
 from abc import abstractmethod
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from typing import Any
 
 from acp import (
@@ -43,6 +41,7 @@ from smagentic.agents.acp.unified_tool_call import UnifiedToolCall
 from smagentic.agents.permissions import PermissionRequest
 from smagentic.agents.session import Session
 from smagentic.magic import MagicModel
+from smagentic.messages import PermissionPrompt
 from smagentic.tool import ToolKind
 
 log = __import__("logging").getLogger(__name__)
@@ -60,21 +59,6 @@ def _map_tool_kind(acp_kind: str | None) -> ToolKind:
         return ToolKind(str(acp_kind))
     except ValueError:
         return ToolKind.Other
-
-
-@dataclass
-class PermissionPrompt:
-    permission_id: str
-    title: str
-    kind: ToolKind
-    options: list[PermissionOption]
-    tool_call: ToolCallUpdate
-    _resolve: Callable[[str | None], None] | None = dataclass_field(default=None, repr=False)
-
-    def resolve(self, option_id: str | None = None) -> None:
-        if self._resolve is None:
-            raise RuntimeError("PermissionPrompt has no resolve handler")
-        self._resolve(option_id)
 
 
 class AcpClient(Client):
@@ -198,13 +182,9 @@ class StdioAcpTransport(AcpTransport):
     _conn: Any | None = PrivateAttr(default=None)
     _cm: Any | None = PrivateAttr(default=None)
     _prompt_task: asyncio.Task[None] | None = PrivateAttr(default=None)
-    _pending_permission: asyncio.Future[RequestPermissionResponse] | None = PrivateAttr(
-        default=None
-    )
-    _pending_permission_request: PermissionPrompt | None = PrivateAttr(default=None)
-    _permission_event: asyncio.Event = PrivateAttr(default_factory=asyncio.Event)
     _current_session: Session | None = PrivateAttr(default=None)
-    _resume_session: Session | None = PrivateAttr(default=None)
+    _pending_permissions: dict[str, asyncio.Future[bool]] = PrivateAttr(default_factory=dict)
+    _permission_queue: asyncio.Queue[PermissionPrompt] = PrivateAttr(default_factory=asyncio.Queue)
 
     def model_post_init(self, __context: Any) -> None:
         self._client = AcpClient(permission_handler=self._handle_permission)
@@ -227,37 +207,32 @@ class StdioAcpTransport(AcpTransport):
             elif policy is False:
                 return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
 
-        permission_id = f"perm-{tool_call.tool_call_id}"
-        self._pending_permission_request = PermissionPrompt(
-            permission_id=permission_id,
+        from smagentic.agents.permissions import KindPermission
+
+        permission = KindPermission(kind=kind, allowed=False)
+        prompt = PermissionPrompt(
+            tool_call_id=tool_call.tool_call_id,
             title=title,
-            kind=kind,
-            options=options,
-            tool_call=tool_call,
+            permission=permission,
         )
-        self._pending_permission = asyncio.get_running_loop().create_future()
-        self._permission_event.set()
-        return await self._pending_permission
 
-    def _make_option_resolver(self) -> Callable[[str | None], None]:
-        def _resolve(option_id: str | None) -> None:
-            if option_id is None:
-                resp = RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
-            else:
-                resp = RequestPermissionResponse(
-                    outcome=AllowedOutcome(outcome="selected", option_id=option_id)
-                )
-            self.resolve_permission(resp)
+        future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._pending_permissions[tool_call.tool_call_id] = future
+        await self._permission_queue.put(prompt)
+        allowed = await future
 
-        return _resolve
+        if allowed:
+            allow_opt = next((o for o in options if o.kind == "allow_once"), options[0])
+            return RequestPermissionResponse(
+                outcome=AllowedOutcome(outcome="selected", option_id=allow_opt.option_id)
+            )
+        else:
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
 
-    def resolve_permission(self, response: RequestPermissionResponse) -> None:
-        future = self._pending_permission
+    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
+        future = self._pending_permissions.pop(tool_call_id, None)
         if future is not None and not future.done():
-            future.set_result(response)
-        self._pending_permission = None
-        self._pending_permission_request = None
-        self._permission_event.clear()
+            future.set_result(allowed)
 
     async def _ensure_connected(self) -> None:
         if self._conn is not None:
@@ -280,7 +255,6 @@ class StdioAcpTransport(AcpTransport):
 
         if self._prompt_task is None:
             self._client.reset()
-            self._permission_event.clear()
             self._prompt_task = asyncio.create_task(
                 self._conn.prompt(
                     session_id=session.session_id,
@@ -288,24 +262,20 @@ class StdioAcpTransport(AcpTransport):
                 )
             )
 
-        event_waiter = asyncio.create_task(self._permission_event.wait())
+        queue_waiter = asyncio.create_task(self._permission_queue.get())
         done, _ = await asyncio.wait(
-            {self._prompt_task, event_waiter},
+            {self._prompt_task, queue_waiter},
             return_when=asyncio.FIRST_COMPLETED,
         )
 
         if self._prompt_task in done:
             self._prompt_task.result()
             self._prompt_task = None
-            event_waiter.cancel()
+            queue_waiter.cancel()
             return self._client.collected()
 
-        event_waiter.cancel()
-        prompt = self._pending_permission_request
-        assert prompt is not None
-        prompt._resolve = self._make_option_resolver()
-        self._resume_session = session
-        return prompt
+        # Permission prompt surfaced from queue
+        return queue_waiter.result()
 
     async def close(self) -> None:
         if self._prompt_task is not None:

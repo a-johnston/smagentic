@@ -10,9 +10,15 @@ from acp.schema import (
     RequestPermissionResponse,
 )
 
-from smagentic.agents.acp.transport import AcpClient, PermissionPrompt, StdioAcpTransport
-from smagentic.agents.permissions import ExecutePermission, Permissions, ReadPermission
+from smagentic.agents.acp.transport import AcpClient, StdioAcpTransport
+from smagentic.agents.permissions import (
+    ExecutePermission,
+    KindPermission,
+    Permissions,
+    ReadPermission,
+)
 from smagentic.agents.session import Session
+from smagentic.messages import PermissionPrompt
 from smagentic.tool import ToolKind
 
 _spawn_agent_process = "smagentic.agents.acp.transport.spawn_agent_process"
@@ -173,30 +179,44 @@ async def test_map_tool_kind_unknown_maps_to_other():
     assert _map_tool_kind(None) == ToolKind.Other
 
 
-async def test_permission_prompt_resolve_calls_handler():
-    called_with: list[str | None] = []
-    prompt = PermissionPrompt(
-        permission_id="perm-1",
-        title="Bash",
-        kind=ToolKind.Execute,
-        options=_make_options("allow_once"),
-        tool_call=_make_tool_call_update(),
-        _resolve=lambda opt: called_with.append(opt),
-    )
-    prompt.resolve("opt-allow_once")
-    assert called_with == ["opt-allow_once"]
+async def test_handle_permission_no_policy_enqueues_prompt():
+    transport = StdioAcpTransport(command=["x"])
+    session = Session()
+    transport._current_session = session
+    options = _make_options("allow_once")
+    tool_call = _make_tool_call_update("tc-1", "execute")
+
+    task = asyncio.create_task(transport._handle_permission(options, tool_call))
+    await asyncio.sleep(0)
+
+    assert not task.done()
+    assert "tc-1" in transport._pending_permissions
+
+    prompt = transport._permission_queue.get_nowait()
+    assert isinstance(prompt, PermissionPrompt)
+    assert prompt.tool_call_id == "tc-1"
+    assert isinstance(prompt.permission, KindPermission)
+    assert prompt.permission.kind == ToolKind.Execute
+    assert prompt.permission.allowed is False
+
+    transport.resolve_permission("tc-1", True)
+    result = await task
+    assert isinstance(result.outcome, AllowedOutcome)
 
 
-async def test_permission_prompt_without_handler_raises():
-    prompt = PermissionPrompt(
-        permission_id="p",
-        title="",
-        kind=ToolKind.Other,
-        options=[],
-        tool_call=_make_tool_call_update(),
-    )
-    with pytest.raises(RuntimeError, match="no resolve handler"):
-        prompt.resolve()
+async def test_handle_permission_no_policy_deny_resolves_denied():
+    transport = StdioAcpTransport(command=["x"])
+    session = Session()
+    transport._current_session = session
+    options = _make_options("allow_once", "reject_once")
+    tool_call = _make_tool_call_update("tc-2", "execute")
+
+    task = asyncio.create_task(transport._handle_permission(options, tool_call))
+    await asyncio.sleep(0)
+
+    transport.resolve_permission("tc-2", False)
+    result = await task
+    assert isinstance(result.outcome, DeniedOutcome)
 
 
 async def test_handle_permission_policy_allow():
@@ -221,45 +241,19 @@ async def test_handle_permission_policy_deny():
     assert isinstance(result.outcome, DeniedOutcome)
 
 
-async def test_handle_permission_prompt_mode_creates_future():
-    transport = StdioAcpTransport(command=["x"])
-    session = Session()
-    transport._current_session = session
-    options = _make_options("allow_once")
-    tool_call = _make_tool_call_update("tc-1", "execute")
-
-    task = asyncio.create_task(transport._handle_permission(options, tool_call))
-    await asyncio.sleep(0)
-
-    assert not task.done()
-    assert transport._pending_permission is not None
-    assert transport._permission_event.is_set()
-    prompt = transport._pending_permission_request
-    assert prompt is not None
-    assert prompt.kind == ToolKind.Execute
-
-    # Resolve and verify
-    transport._pending_permission.set_result(
-        RequestPermissionResponse(
-            outcome=AllowedOutcome(outcome="selected", option_id="opt-allow_once")
-        )
-    )
-    result = await task
-    assert isinstance(result.outcome, AllowedOutcome)
-
-
-async def test_resolve_permission_fulfils_future_and_clears_state():
+async def test_resolve_permission_pops_from_dict():
     transport = StdioAcpTransport(command=["x"])
     loop = asyncio.get_running_loop()
-    transport._pending_permission = loop.create_future()
-    transport._pending_permission_request = MagicMock()
-    transport._permission_event.set()
+    future = loop.create_future()
+    transport._pending_permissions["tc-1"] = future
 
-    response = RequestPermissionResponse(
-        outcome=AllowedOutcome(outcome="selected", option_id="opt-1")
-    )
-    transport.resolve_permission(response)
+    transport.resolve_permission("tc-1", True)
 
-    assert transport._pending_permission is None
-    assert transport._pending_permission_request is None
-    assert not transport._permission_event.is_set()
+    assert future.done()
+    assert future.result() is True
+    assert "tc-1" not in transport._pending_permissions
+
+
+async def test_resolve_permission_unknown_id_is_noop():
+    transport = StdioAcpTransport(command=["x"])
+    transport.resolve_permission("no-such-id", True)  # must not raise

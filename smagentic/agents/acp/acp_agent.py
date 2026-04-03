@@ -7,12 +7,13 @@ from typing import Any, Self
 
 from pydantic import model_validator
 
-from smagentic.agents.acp.transport import AcpTransport, PermissionPrompt
+from smagentic.agents.acp.transport import AcpTransport
 from smagentic.agents.agent import Agent
 from smagentic.agents.session import Session
 from smagentic.messages import (
     AssistantMessage,
     Message,
+    PermissionPrompt,
     TextContent,
     ToolCall,
     ToolMessage,
@@ -27,7 +28,7 @@ log = __import__("logging").getLogger(__name__)
 class PermissionRequestSignal(Exception):
     def __init__(self, prompt: PermissionPrompt) -> None:
         self.prompt = prompt
-        super().__init__(f"Permission requested: {prompt.permission_id}")
+        super().__init__(f"Permission requested: {prompt.tool_call_id}")
 
 
 def _format_messages(messages: Sequence[Message], prefix: str = "") -> str:

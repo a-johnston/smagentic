@@ -7,7 +7,7 @@ from pydantic import Field
 from smagentic.actions import Action, PermissionAction
 from smagentic.agents.acp.acp_agent import PermissionRequestSignal
 from smagentic.agents.agent import Agent
-from smagentic.agents.permissions import KindPermission, Permissions
+from smagentic.agents.permissions import Permissions
 from smagentic.messages import Message, UserMessage
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.tool import Tool
@@ -92,8 +92,8 @@ class AgentState(State):
                 prompt = sig.prompt
                 return PermissionAction(
                     task=task,
-                    permission=KindPermission(kind=prompt.kind, allowed=False),
-                    tool_call_id=prompt.tool_call.tool_call_id,
+                    permission=prompt.permission,
+                    tool_call_id=prompt.tool_call_id,
                     role=self.agent.role,
                 )
 

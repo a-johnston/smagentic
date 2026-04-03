@@ -291,13 +291,11 @@ def test_acp_agent_exported_from_package():
 
 # --- PermissionRequestSignal and create_session() ---
 
-from unittest.mock import MagicMock  # noqa: E402
-
 import pytest  # noqa: E402
-from acp.interfaces import PermissionOption, ToolCallUpdate  # noqa: E402
 
 from smagentic.agents.acp.acp_agent import PermissionRequestSignal  # noqa: E402
-from smagentic.agents.acp.transport import PermissionPrompt  # noqa: E402
+from smagentic.agents.permissions import KindPermission  # noqa: E402
+from smagentic.messages import PermissionPrompt  # noqa: E402
 from smagentic.tool import ToolKind  # noqa: E402
 
 
@@ -323,12 +321,9 @@ class _MockTransport(AcpTransport):
 
 def _make_prompt() -> PermissionPrompt:
     return PermissionPrompt(
-        permission_id="perm-1",
+        tool_call_id="perm-1",
         title="Bash",
-        kind=ToolKind.Execute,
-        options=[PermissionOption(kind="allow_once", name="allow once", option_id="opt-1")],
-        tool_call=MagicMock(spec=ToolCallUpdate),
-        _resolve=lambda opt: None,
+        permission=KindPermission(kind=ToolKind.Execute, allowed=False),
     )
 
 
@@ -339,7 +334,7 @@ async def test_acp_agent_raises_permission_signal_on_prompt():
     with pytest.raises(PermissionRequestSignal) as exc_info:
         await agent.call([UserMessage(message="do something")])
 
-    assert exc_info.value.prompt.permission_id == "perm-1"
+    assert exc_info.value.prompt.tool_call_id == "perm-1"
 
 
 async def test_acp_agent_create_session_default():
