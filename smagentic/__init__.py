@@ -6,7 +6,13 @@ from smagentic.context import TaskContext
 from smagentic.messages import Message, PermissionPrompt
 from smagentic.providers import Provider
 from smagentic.runner import Runner
-from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep, TaskStep
+from smagentic.task import (
+    FinalizedTaskStep,
+    InitialTaskStep,
+    PendingTaskStep,
+    SpawnResult,
+    TaskStep,
+)
 from smagentic.tool import Tool
 from smagentic.mcp import McpToolbox
 from smagentic.toolbox import CommonToolbox, Toolbox

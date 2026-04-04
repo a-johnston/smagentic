@@ -2,8 +2,10 @@ import logging
 from typing import Annotated, Any
 
 from smagentic.actions import Action, NextAction, PendingAction, StopAction
+from smagentic.context import get_runner_context
 from smagentic.queue import PendingTaskStep
 from smagentic.task import FinalizedTaskStep, InitialTaskStep
+from smagentic.workflows.fsm.agent_state import AgentState
 from smagentic.workflows.fsm.states import State, UserState
 from smagentic.workflows.workflow import ScratchDir, Workflow
 
@@ -38,7 +40,13 @@ class StateMachineWorkflow(Workflow):
             raise ValueError(f"State {step.state_name} not defined in workflow {self.name}")
 
         state = self.states[step.state_name]
-        result = await state.execute(step)
+        spawned_steps: list[PendingTaskStep] = []
+        runner_ctx = get_runner_context()
+
+        if isinstance(state, AgentState) and runner_ctx and runner_ctx.workflows:
+            result = await state.execute(step, spawned_steps=spawned_steps)
+        else:
+            result = await state.execute(step)
 
         if isinstance(result, Action):
             return result
@@ -53,5 +61,4 @@ class StateMachineWorkflow(Workflow):
                 task=next_step, prompt=next_state.prompt, transitions=next_state.transitions
             )
         else:
-            # TODO: Populate and do something with spawns
-            return NextAction(task=next_step)
+            return NextAction(task=next_step, spawned_steps=spawned_steps)

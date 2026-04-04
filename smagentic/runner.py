@@ -6,8 +6,10 @@ from typing import Any, Self, overload
 from pydantic import Field, PrivateAttr
 
 from smagentic.actions import Action, AnyAction, NextAction, StopAction
+from smagentic.context import RunnerContext, reset_runner_context, use_runner_context
 from smagentic.magic import MagicModel
 from smagentic.queue import MemoryStateQueue, StateQueue
+from smagentic.store.store import MemoryTaskStore, TaskStore
 from smagentic.task import InitialTaskStep, PendingTaskStep
 from smagentic.workflows import Workflow
 
@@ -20,10 +22,14 @@ class Worker:
         workflows: dict[str, Workflow],
         queue: StateQueue,
         results: asyncio.Queue[Action | None],
+        store: TaskStore,
+        blocked: dict[str, PendingTaskStep],
     ):
         self.workflows = workflows
         self.queue = queue
         self.results = results
+        self.store = store
+        self.blocked = blocked
 
     async def run(self) -> None:
         while True:
@@ -38,6 +44,25 @@ class Worker:
                 await self.queue.mark_done(task)
 
     async def _process(self, task: PendingTaskStep) -> None:
+        token = use_runner_context(RunnerContext(workflows=self.workflows))
+        try:
+            await self._process_inner(task)
+        finally:
+            reset_runner_context(token)
+
+    async def _process_inner(self, task: PendingTaskStep) -> None:
+        # Check if this task is waiting on spawned sub-workflows
+        if task.spawned_task_ids:
+            resolved = await self.store.resolve_spawns(task.spawned_task_ids)
+            if resolved is None:
+                self.blocked[task.task_id] = task
+                return
+            # All spawns complete — store results in context and clear the IDs
+            task.context["__spawn_results__"] = {
+                tid: result.model_dump() for tid, result in resolved.items()
+            }
+            task.spawned_task_ids = []
+
         try:
             workflow = self.workflows[task.workflow_name]
         except KeyError as exc:
@@ -48,20 +73,26 @@ class Worker:
             return
 
         action = await workflow.process_step(task)
+        await self.store.update(action)
         await self.results.put(action)
         if isinstance(action, NextAction):
+            # Queue spawned sub-workflow steps
+            for spawned in action.spawned_steps:
+                await self.queue.put(spawned)
             await self.queue.put(action.task)
 
 
 class Runner(MagicModel):
     num_workers: int = Field(default=1)
     queue: StateQueue = Field(default_factory=MemoryStateQueue)
+    store: TaskStore = Field(default_factory=MemoryTaskStore)
 
     _worker_tasks: list[asyncio.Task[None]] = PrivateAttr(default_factory=list)
     _pending: dict[str, asyncio.Future[Action]] = PrivateAttr(default_factory=dict)
     _results: asyncio.Queue[Action | None] = PrivateAttr(default_factory=asyncio.Queue)
     _listeners: list[asyncio.Queue[Action | None]] = PrivateAttr(default_factory=list)
     _collector_task: asyncio.Task[None] | None = PrivateAttr(default=None)
+    _blocked: dict[str, PendingTaskStep] = PrivateAttr(default_factory=dict)
 
     async def __aenter__(self) -> Runner:
         return self
@@ -82,6 +113,8 @@ class Runner(MagicModel):
                 workflows=workflow_map,
                 queue=self.queue,
                 results=self._results,
+                store=self.store,
+                blocked=self._blocked,
             )
             self._worker_tasks.append(asyncio.create_task(worker.run()))
         self._collector_task = asyncio.create_task(self._collect_results())
@@ -103,6 +136,17 @@ class Runner(MagicModel):
                 await q.put(action)
             if action is None:
                 return
+            # When a workflow completes, re-queue any blocked tasks that might be unblocked
+            if isinstance(action, StopAction):
+                completed_id = action.task.task_id
+                to_requeue: list[str] = []
+                for blocked_id, blocked_task in self._blocked.items():
+                    if completed_id in blocked_task.spawned_task_ids:
+                        to_requeue.append(blocked_id)
+                for blocked_id in to_requeue:
+                    task = self._blocked.pop(blocked_id)
+                    await self.queue.put(task)
+
             if not isinstance(action, NextAction):
                 task_id = action.task.task_id
                 future = self._pending.pop(task_id, None)

@@ -9,6 +9,14 @@ from smagentic.util import format_exc, get_fqn, uuid_str
 _MODEL_CONTEXT_KEY = "__models__"
 
 
+class SpawnResult(BaseModel):
+    """Outcome of a completed sub-workflow run."""
+
+    workflow_name: str
+    status: str
+    last_message: str
+
+
 class TaskStep(MagicModel, abstract=True):
     workflow_name: str
     state_name: str
@@ -38,6 +46,7 @@ class TaskStep(MagicModel, abstract=True):
 
 class PendingTaskStep(TaskStep):
     accumulated_permissions: dict[str, Permissions] = Field(default_factory=dict)
+    spawned_task_ids: list[str] = Field(default_factory=list)
 
     def context_put_instance[T: BaseModel](self, model_cls: type[T], instance: T) -> None:
         self.context.setdefault(_MODEL_CONTEXT_KEY, {})[get_fqn(model_cls)] = instance.model_dump()
@@ -75,7 +84,9 @@ class FinalizedTaskStep(TaskStep):
     message: str
     exception: str | None = Field(default=None)
 
-    def next_task(self, next_state_name: str) -> PendingTaskStep:
+    def next_task(
+        self, next_state_name: str, spawned_task_ids: list[str] | None = None
+    ) -> PendingTaskStep:
         return PendingTaskStep(
             task_id=self.task_id,
             workflow_name=self.workflow_name,
@@ -83,6 +94,7 @@ class FinalizedTaskStep(TaskStep):
             step=self.step + 1,
             context=dict(self.context),
             maybe_previous=self,
+            spawned_task_ids=spawned_task_ids or [],
         )
 
 

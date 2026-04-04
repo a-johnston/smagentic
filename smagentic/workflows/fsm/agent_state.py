@@ -8,12 +8,12 @@ from smagentic.actions import Action, PermissionAction
 from smagentic.agents.agent import Agent
 from smagentic.agents.permissions import PathPermission, Permissions
 from smagentic.agents.session import Session
-from smagentic.context import FileAccess
+from smagentic.context import FileAccess, get_runner_context
 from smagentic.messages import Message, PermissionPrompt, UserMessage
-from smagentic.task import FinalizedTaskStep, PendingTaskStep
+from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep
 from smagentic.tool import Tool, ToolKind
 from smagentic.workflows.fsm.states import State
-from smagentic.workflows.workflow import ScratchDir
+from smagentic.workflows.workflow import ScratchDir, Workflow
 
 
 class SessionCache(BaseModel):
@@ -68,6 +68,45 @@ def make_transition_tool(available_states: list[str]) -> Tool:
     return transition
 
 
+def make_spawn_tool(
+    workflows: dict[str, Workflow],
+    task: PendingTaskStep,
+    spawned_steps: list[PendingTaskStep],
+) -> Tool:
+    """Create a tool that spawns sub-workflow runs.
+
+    The tool validates the workflow name, creates an initial step, and accumulates
+    prepared PendingTaskStep objects for the Runner to queue later. The spawned
+    task IDs are also recorded on the parent task step.
+    """
+    available = sorted(workflows.keys())
+
+    @Tool.from_function
+    def spawn_workflow(workflow_name: str, message: str) -> str:
+        """Spawn a sub-workflow run. The sub-workflow will execute in parallel and its results
+        will be available to the next step in the current workflow. Call this multiple times
+        to spawn multiple sub-workflows before transitioning.
+
+        Args:
+            workflow_name: Name of the workflow to spawn.
+            message: Input message to pass to the sub-workflow.
+        """
+        if workflow_name not in workflows:
+            raise ValueError(f"Unknown workflow '{workflow_name}', available: {available}")
+        workflow = workflows[workflow_name]
+        initial = InitialTaskStep.create(
+            workflow_name=workflow_name,
+            message=message,
+            context=dict(task.context),
+        )
+        pending = workflow.process_initial_step(initial)
+        spawned_steps.append(pending)
+        task.spawned_task_ids.append(pending.task_id)
+        return f"Spawned workflow '{workflow_name}' (task {pending.task_id[:8]})"
+
+    return spawn_workflow
+
+
 _READ_KINDS = [ToolKind.Read, ToolKind.Search]
 _WRITE_KINDS = [ToolKind.Read, ToolKind.Search, ToolKind.Edit, ToolKind.Delete, ToolKind.Move]
 
@@ -98,7 +137,12 @@ class AgentState(State):
     def get_transitions(self) -> list[str]:
         return self.transitions
 
-    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep | Action:
+    async def execute(
+        self,
+        task: PendingTaskStep,
+        *,
+        spawned_steps: list[PendingTaskStep] | None = None,
+    ) -> PendingTaskStep | FinalizedTaskStep | Action:
         transition_tool = make_transition_tool(self.transitions)
         role = self.role or self.agent.role or task.state_name
 
@@ -120,12 +164,17 @@ class AgentState(State):
 
         messages: list[Message] = [UserMessage(message=task.previous.message)]
 
+        extra_tools: list[Tool] = [transition_tool]
+        runner_ctx = get_runner_context()
+        if runner_ctx and runner_ctx.workflows and spawned_steps is not None:
+            extra_tools.append(make_spawn_tool(runner_ctx.workflows, task, spawned_steps))
+
         hints = 0
 
         while True:
             response, exiting_calls = await self.agent.call(
                 messages,
-                transition_tool,
+                *extra_tools,
                 session=session,
             )
 
@@ -173,7 +222,10 @@ class AgentState(State):
                     raise ValueError
                 return task.finalize(
                     message=transition.message, context_updates=transition.context_updates
-                ).next_task(transition.to_state)
+                ).next_task(
+                    transition.to_state,
+                    spawned_task_ids=task.spawned_task_ids,
+                )
 
             if hints > AgentState.MAX_HINTS:
                 raise RuntimeError("AgentState did not exit correctly")
