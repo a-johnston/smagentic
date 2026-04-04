@@ -5,7 +5,7 @@ from smagentic.actions import Action, NextAction, PendingAction, StopAction
 from smagentic.queue import PendingTaskStep
 from smagentic.task import FinalizedTaskStep, InitialTaskStep
 from smagentic.workflows.fsm.states import State, UserState
-from smagentic.workflows.workflow import Workflow
+from smagentic.workflows.workflow import ScratchDir, Workflow
 
 log = logging.getLogger(__name__)
 
@@ -25,7 +25,11 @@ class StateMachineWorkflow(Workflow):
                     raise ValueError(msg)
 
     def process_initial_step(self, step: InitialTaskStep) -> PendingTaskStep:
-        return step.next_task(self.initial_state)
+        pending = step.next_task(self.initial_state)
+        scratch_path = self.setup_scratch(step.task_id)
+        if scratch_path is not None:
+            pending.context_put_instance(ScratchDir, ScratchDir(path=str(scratch_path)))
+        return pending
 
     async def process_step(self, step: PendingTaskStep) -> Action:
         if step.workflow_name != self.name:

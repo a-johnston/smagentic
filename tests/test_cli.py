@@ -175,8 +175,9 @@ def test_handle_reply_permission_allow():
         payload = json.loads(mock_post.call_args[1]["data"])
         task = payload["task"]
         assert task["state_name"] == "work"
-        # Re-entry state is on the finalized previous step's context
-        reentry = task["maybe_previous"]["context"]["_agent_reentry"]
+        # Re-entry state is on the finalized previous step's context under __models__
+        models = task["maybe_previous"]["context"]["__models__"]
+        reentry = models["smagentic.workflows.fsm.agent_state.AgentReentry"]
         assert reentry["tool_call_id"] == "tc-1"
         assert reentry["allowed"] is True
         perms = task["accumulated_permissions"]["worker"]["permissions"]
@@ -209,7 +210,8 @@ def test_handle_reply_permission_deny():
     ):
         handle_reply(_make_args(task_id="t1", message="no", transition=None))
         payload = json.loads(mock_post.call_args[1]["data"])
-        reentry = payload["task"]["maybe_previous"]["context"]["_agent_reentry"]
+        models = payload["task"]["maybe_previous"]["context"]["__models__"]
+        reentry = models["smagentic.workflows.fsm.agent_state.AgentReentry"]
         assert reentry["tool_call_id"] == "tc-2"
         assert reentry["allowed"] is False
 

@@ -13,7 +13,6 @@ from acp.schema import (
 from smagentic.agents.acp.transport import AcpClient, StdioAcpTransport
 from smagentic.agents.permissions import (
     ExecutePermission,
-    KindPermission,
     Permissions,
     ReadPermission,
 )
@@ -196,9 +195,8 @@ async def test_handle_permission_no_policy_enqueues_prompt():
     prompt = transport._permission_queues["s1"].get_nowait()
     assert isinstance(prompt, PermissionPrompt)
     assert prompt.tool_call_id == "tc-1"
-    assert isinstance(prompt.permission, KindPermission)
+    assert isinstance(prompt.permission, ExecutePermission)
     assert prompt.permission.kind == ToolKind.Execute
-    assert prompt.permission.allowed is False
 
     transport.resolve_permission("tc-1", True)
     result = await task

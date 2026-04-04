@@ -30,9 +30,6 @@ class TaskStep(MagicModel, abstract=True):
     def get_context(self) -> dict[str, Any]:
         return self.context
 
-    def context_put_instance[T: BaseModel](self, model_cls: type[T], instance: T) -> None:
-        self.context.setdefault(_MODEL_CONTEXT_KEY, {})[get_fqn(model_cls)] = instance.model_dump()
-
     def context_get_instance[T: BaseModel](self, model_cls: type[T]) -> T | None:
         if (data := self.context.get(_MODEL_CONTEXT_KEY, {}).get(get_fqn(model_cls))) is not None:
             return model_cls.model_validate(data)
@@ -42,18 +39,33 @@ class TaskStep(MagicModel, abstract=True):
 class PendingTaskStep(TaskStep):
     accumulated_permissions: dict[str, Permissions] = Field(default_factory=dict)
 
+    def context_put_instance[T: BaseModel](self, model_cls: type[T], instance: T) -> None:
+        self.context.setdefault(_MODEL_CONTEXT_KEY, {})[get_fqn(model_cls)] = instance.model_dump()
+
+    def context_pop_instance[T: BaseModel](self, model_cls: type[T]) -> T | None:
+        models = self.context.get(_MODEL_CONTEXT_KEY, {})
+        data = models.pop(get_fqn(model_cls), None)
+        if data is not None:
+            return model_cls.model_validate(data)
+        return None
+
     def finalize(
         self,
         message: str,
         exception: BaseException | None = None,
         context_updates: dict[str, Any] | None = None,
     ) -> FinalizedTaskStep:
-        dump = self.model_dump()
-        dump.pop(self.get_class_discriminator(), None)
+        context = dict(self.context)
         if context_updates:
-            dump["context"].update(context_updates)
+            context.update(context_updates)
         return FinalizedTaskStep(
-            **dump,
+            workflow_name=self.workflow_name,
+            state_name=self.state_name,
+            task_id=self.task_id,
+            step_id=self.step_id,
+            step=self.step,
+            context=context,
+            maybe_previous=self.maybe_previous,
             message=message,
             exception=format_exc(exception),
         )

@@ -2,7 +2,12 @@ import pytest
 
 from smagentic.actions import Action, NextAction, PendingAction, PermissionAction
 from smagentic.agents import CommonAgent
-from smagentic.agents.permissions import ExecutePermission, Permissions
+from smagentic.agents.permissions import (
+    ExecutePermission,
+    PathPermission,
+    Permissions,
+)
+from smagentic.context import FileAccess
 from smagentic.messages import (
     AssistantMessage,
     PermissionPrompt,
@@ -10,6 +15,7 @@ from smagentic.messages import (
 )
 from smagentic.queue import PendingTaskStep
 from smagentic.task import FinalizedTaskStep, InitialTaskStep
+from smagentic.tool import ToolKind
 from smagentic.workflows.fsm import (
     AgentState,
     MethodState,
@@ -17,6 +23,7 @@ from smagentic.workflows.fsm import (
     TerminalState,
     UserState,
 )
+from smagentic.workflows.fsm.agent_state import AgentReentry
 from tests.helpers import MockProvider, assert_magic_roundtrip, make_transition_response
 
 
@@ -274,7 +281,8 @@ async def test_agent_state_permission_action_uses_explicit_role():
     assert result.role == "worker"
 
 
-async def test_agent_state_permission_stashes_session_id():
+async def test_agent_state_permission_returns_permission_action():
+    """Permission prompt from agent results in a PermissionAction."""
     provider = MockProvider(responses=[_make_permission_response()])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
     state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
@@ -283,14 +291,12 @@ async def test_agent_state_permission_stashes_session_id():
     result = await state.execute(task)
 
     assert isinstance(result, PermissionAction)
-    # Re-entry state should be stashed in the task context
-    ctx = result.task.get_context()
-    assert "_agent_reentry" in ctx
+    assert result.task.state_name == task.state_name
+    assert result.tool_call_id == "tc-1"
 
 
-async def test_agent_state_strips_reentry_on_reentry():
-    """On re-entry, _agent_reentry is consumed and not passed through."""
-    # First call returns permission prompt
+async def test_agent_state_reentry_resolves_permission():
+    """On re-entry with AgentReentry, permission is resolved and agent continues."""
     provider = MockProvider(
         responses=[
             _make_permission_response(),
@@ -312,8 +318,8 @@ async def test_agent_state_strips_reentry_on_reentry():
     # Should have transitioned
     assert isinstance(result, PendingTaskStep)
     assert result.state_name == "done"
-    # Context should NOT contain _agent_reentry (stripped on read)
-    assert "_agent_reentry" not in reentry_task.get_context()
+    # AgentReentry should have been consumed (popped) on read
+    assert reentry_task.context_get_instance(AgentReentry) is None
 
 
 async def test_agent_state_merges_accumulated_permissions():
@@ -337,3 +343,61 @@ async def test_agent_state_merges_accumulated_permissions():
     assert isinstance(result, PermissionAction)
     # The accumulated permissions should be carried forward
     assert "state" in result.task.accumulated_permissions
+
+
+# --- Scratch dir permissions in AgentState ---
+
+
+async def test_agent_state_scratch_dir_read_permissions():
+    """AgentState with file_access=READ injects read permissions for the scratch dir."""
+    from smagentic.workflows.fsm.agent_state import _scratch_permissions
+    from smagentic.workflows.workflow import ScratchDir
+
+    task = _make_task()
+    task.context_put_instance(ScratchDir, ScratchDir(path="/scratch/t1"))
+
+    perms = _scratch_permissions(task, FileAccess.READ)
+    kinds = {p.kind for p in perms}
+    assert ToolKind.Read in kinds
+    assert ToolKind.Search in kinds
+    assert ToolKind.Edit not in kinds
+    assert all(p.allowed for p in perms)
+    # Each should be a glob matching files under the scratch dir
+    assert all(isinstance(p, PathPermission) for p in perms)
+    read_perm = next(p for p in perms if p.kind == ToolKind.Read)
+    assert read_perm.matches(
+        PathPermission(path="/scratch/t1/file.txt", kind=ToolKind.Read, allowed=False)
+    )
+
+
+async def test_agent_state_scratch_dir_readwrite_permissions():
+    """AgentState with file_access=READ_WRITE injects full write permissions."""
+    from smagentic.workflows.fsm.agent_state import _scratch_permissions
+    from smagentic.workflows.workflow import ScratchDir
+
+    task = _make_task()
+    task.context_put_instance(ScratchDir, ScratchDir(path="/scratch/t1"))
+
+    perms = _scratch_permissions(task, FileAccess.READ_WRITE)
+    kinds = {p.kind for p in perms}
+    assert ToolKind.Read in kinds
+    assert ToolKind.Edit in kinds
+    assert ToolKind.Delete in kinds
+
+
+async def test_agent_state_scratch_dir_none_no_permissions():
+    """No scratch dir in context means no extra permissions."""
+    from smagentic.workflows.fsm.agent_state import _scratch_permissions
+
+    task = _make_task()
+    assert _scratch_permissions(task, FileAccess.READ) == []
+
+
+async def test_agent_state_file_access_none_no_permissions():
+    """file_access=NONE means no scratch permissions even with a scratch dir."""
+    from smagentic.workflows.fsm.agent_state import _scratch_permissions
+    from smagentic.workflows.workflow import ScratchDir
+
+    task = _make_task()
+    task.context_put_instance(ScratchDir, ScratchDir(path="/scratch/t1"))
+    assert _scratch_permissions(task, FileAccess.NONE) == []

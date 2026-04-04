@@ -38,7 +38,7 @@ from acp.schema import (
 from pydantic import PrivateAttr
 
 from smagentic.agents.acp.unified_tool_call import UnifiedToolCall
-from smagentic.agents.permissions import PermissionRequest
+from smagentic.agents.permissions import permission_from_tool_call
 from smagentic.agents.session import Session
 from smagentic.magic import MagicModel
 from smagentic.messages import PermissionPrompt
@@ -202,9 +202,15 @@ class StdioAcpTransport(AcpTransport):
         kind = _map_tool_kind(acp_kind)
         title = (unified.title if unified else None) or getattr(tool_call, "title", None) or "Tool"
 
+        locations = unified.locations if unified else None
+        path = locations[0].path if locations else None
+        command = title if kind == ToolKind.Execute else None
+
+        requested = permission_from_tool_call(kind=kind, path=path, command=command)
+
         session = self._sessions.get(session_id)
         if session is not None:
-            policy = session.permissions.test(PermissionRequest(tool_kind=kind))
+            policy = session.permissions.test(requested)
             if policy is True:
                 allow_opt = next((o for o in options if o.kind == "allow_once"), options[0])
                 return RequestPermissionResponse(
@@ -213,13 +219,10 @@ class StdioAcpTransport(AcpTransport):
             elif policy is False:
                 return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
 
-        from smagentic.agents.permissions import KindPermission
-
-        permission = KindPermission(kind=kind, allowed=False)
         prompt = PermissionPrompt(
             tool_call_id=tool_call.tool_call_id,
             title=title,
-            permission=permission,
+            permission=requested,
         )
 
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()

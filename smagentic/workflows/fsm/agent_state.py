@@ -6,20 +6,25 @@ from pydantic import BaseModel, Field
 
 from smagentic.actions import Action, PermissionAction
 from smagentic.agents.agent import Agent
-from smagentic.agents.permissions import Permissions
+from smagentic.agents.permissions import PathPermission, Permissions
 from smagentic.agents.session import Session
+from smagentic.context import FileAccess
 from smagentic.messages import Message, PermissionPrompt, UserMessage
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
-from smagentic.tool import Tool
+from smagentic.tool import Tool, ToolKind
 from smagentic.workflows.fsm.states import State
+from smagentic.workflows.workflow import ScratchDir
 
-_REENTRY_KEY = "_agent_reentry"
+
+class SessionCache(BaseModel):
+    """Maps role names to ACP session IDs for reuse across state entries."""
+
+    sessions: dict[str, str] = Field(default_factory=dict)
 
 
 class AgentReentry(BaseModel):
-    """Stashed in task context under _REENTRY_KEY for session/permission continuity."""
+    """Stashed in task context for permission continuity across re-entries."""
 
-    session_id: str | None = None
     tool_call_id: str | None = None
     allowed: bool | None = None
 
@@ -63,6 +68,22 @@ def make_transition_tool(available_states: list[str]) -> Tool:
     return transition
 
 
+_READ_KINDS = [ToolKind.Read, ToolKind.Search]
+_WRITE_KINDS = [ToolKind.Read, ToolKind.Search, ToolKind.Edit, ToolKind.Delete, ToolKind.Move]
+
+
+def _scratch_permissions(task: PendingTaskStep, file_access: FileAccess) -> list[PathPermission]:
+    """Build path-scoped permissions for the scratch dir based on the state's file_access level."""
+    if file_access == FileAccess.NONE:
+        return []
+    scratch = task.context_get_instance(ScratchDir)
+    if scratch is None:
+        return []
+    glob = scratch.path + "/**"
+    kinds = _WRITE_KINDS if file_access == FileAccess.READ_WRITE else _READ_KINDS
+    return [PathPermission(path=glob, kind=kind, allowed=True) for kind in kinds]
+
+
 class AgentState(State):
     """State that runs an agent loop until the transition tool is called."""
 
@@ -81,21 +102,21 @@ class AgentState(State):
         transition_tool = make_transition_tool(self.transitions)
         role = self.role or self.agent.role or task.state_name
 
-        # Restore re-entry state from context (permission resolution, session continuity)
-        ctx = task.get_context()
-        reentry_data = ctx.pop(_REENTRY_KEY, None)
-        reentry = AgentReentry.model_validate(reentry_data) if reentry_data else None
-
-        session_id = reentry.session_id if reentry else None
-        session = Session(session_id=session_id) if session_id else self.agent.create_session()
-
+        # Resolve pending permission if re-entering after a prompt
+        reentry = task.context_pop_instance(AgentReentry)
         if reentry and reentry.tool_call_id is not None and reentry.allowed is not None:
             self.agent.resolve_permission(reentry.tool_call_id, reentry.allowed)
 
-        # Merge base permissions with accumulated permissions for this role
+        # Restore or create session, keyed by role
+        cache = task.context_get_instance(SessionCache) or SessionCache()
+        session_id = cache.sessions.get(role)
+        session = Session(session_id=session_id) if session_id else self.agent.create_session()
+
+        # Build permission stack: scratch dir defaults, then base, then accumulated
+        scratch_perms = _scratch_permissions(task, self.file_access)
         base = self.permissions.permissions
         accumulated = task.accumulated_permissions.get(role, Permissions()).permissions
-        session.permissions = Permissions(permissions=base + accumulated)
+        session.permissions = Permissions(permissions=scratch_perms + base + accumulated)
 
         messages: list[Message] = [UserMessage(message=task.previous.message)]
 
@@ -108,13 +129,16 @@ class AgentState(State):
                 session=session,
             )
 
+            # Update session cache now that session_id is known
+            if session.session_id and cache.sessions.get(role) != session.session_id:
+                cache.sessions[role] = session.session_id
+                task.context_put_instance(SessionCache, cache)
+
             # Check for permission prompt in response content
             prompts = response.get_content(PermissionPrompt)
             if prompts:
                 prompt = prompts[0]
-                reentry = AgentReentry(session_id=session.session_id)
-                context_updates = {_REENTRY_KEY: reentry.model_dump()}
-                finalized = task.finalize(message="", context_updates=context_updates)
+                finalized = task.finalize(message="")
                 pending = finalized.next_task(task.state_name)
                 # Carry forward accumulated permissions
                 pending.accumulated_permissions = task.accumulated_permissions

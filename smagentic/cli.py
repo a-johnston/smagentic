@@ -124,27 +124,26 @@ def _handle_permission_reply(action: PermissionAction, args) -> None:
         choice = input("Allow? [y/N]: ").strip()
         allowed = choice.lower() in ("y", "yes")
 
-    from smagentic.workflows.fsm.agent_state import _REENTRY_KEY, AgentReentry
+    from smagentic.workflows.fsm.agent_state import AgentReentry
 
     # Build the re-entry task with permission decision stashed in context
-    existing_reentry = action.task.get_context().get(_REENTRY_KEY, {})
-    reentry = AgentReentry.model_validate(existing_reentry)
-    reentry.tool_call_id = action.tool_call_id
-    reentry.allowed = allowed
-    context_updates = {_REENTRY_KEY: reentry.model_dump()}
-    finalized = action.task.finalize(message="", context_updates=context_updates)
+    existing_reentry = action.task.context_get_instance(AgentReentry) or AgentReentry()
+    existing_reentry.tool_call_id = action.tool_call_id
+    existing_reentry.allowed = allowed
+    action.task.context_put_instance(AgentReentry, existing_reentry)
+    finalized = action.task.finalize(message="")
     next_step = finalized.next_task(action.task.state_name)
 
-    # Carry forward accumulated permissions with the new decision added
+    # Carry forward accumulated permissions with the user's decision applied
+    from smagentic.agents.permissions import Permissions
+
     perm.allowed = allowed
     acc = dict(action.task.accumulated_permissions)
-    existing = acc.get(action.role)
-    if existing is not None:
-        existing.add_permission(perm)
-    else:
-        from smagentic.agents.permissions import Permissions
-
-        acc[action.role] = Permissions(permissions=[perm])
+    existing_perms = acc.get(action.role)
+    if existing_perms is None:
+        existing_perms = Permissions()
+        acc[action.role] = existing_perms
+    existing_perms.add_permission(perm)
     next_step.accumulated_permissions = acc
 
     _submit_task(args.url, next_step)
