@@ -1,0 +1,45 @@
+toolboxes:
+  filesystem:
+    type: mcp
+    description: "Read and search files via MCP filesystem server"
+    default_open: true
+    transport:
+      type: stdio
+      command: npx
+      args: [-y, "@modelcontextprotocol/server-filesystem", /tmp/workspace]
+
+  github:
+    type: mcp
+    description: "GitHub operations via MCP"
+    transport:
+      type: stdio
+      command: npx
+      args: [-y, "@modelcontextprotocol/server-github"]
+      env:
+        GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}"
+
+agents:
+  implementer:
+    provider:
+      type: anthropic
+      model: claude-opus-4-6
+    system_prompt: |
+      You are an expert software engineer. Use the available tools to implement
+      the requested task. When finished, call transition(to_state="done") with
+      a summary of your changes.
+    toolboxes: [filesystem, github]
+
+workflows:
+  state_machine:mcp_demo:
+    description: "Demo workflow using MCP toolbox for file and GitHub access."
+    initial_state: implement
+
+    states:
+      agent:implement:
+        agent: implementer
+        transitions: [done]
+        state_prompt: |
+          Use your tools to carry out the task. When done, call
+          transition(to_state="done") with a summary.
+
+      terminal:done: {}
