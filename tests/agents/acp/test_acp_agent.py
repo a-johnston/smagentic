@@ -1,12 +1,8 @@
 from pydantic import Field, PrivateAttr
 
 from smagentic.agents import Session
-from smagentic.agents.acp.acp_agent import (
-    AcpAgent,
-    _build_tool_preamble,
-    _format_messages,
-    _parse_tool_call_line,
-)
+from smagentic.agents.acp.acp_agent import AcpAgent, _format_messages
+from smagentic.agents.acp.tool_server import ToolCallCapture, ToolServer
 from smagentic.agents.acp.transport import AcpTransport
 from smagentic.agents.agent import PermissionAgentReentry
 from smagentic.messages import (
@@ -24,10 +20,27 @@ from smagentic.tool import Tool, tool
 
 
 class FakeTransport(AcpTransport):
+    """Fake transport that returns pre-configured responses and tracks set_tools calls."""
+
     responses: list[str] = Field(default_factory=list)
 
     _calls: list[tuple[str, Session]] = PrivateAttr(default_factory=list)
     _closed: bool = PrivateAttr(default=False)
+    _exiting_results: list[ToolCallCapture] = PrivateAttr(default_factory=list)
+    _tool_server: ToolServer = PrivateAttr(default_factory=ToolServer)
+
+    async def create_session(self) -> Session:
+        return Session()
+
+    async def cleanup_session(self, session: Session) -> None:
+        pass
+
+    async def get_tool_server(self, session: Session) -> ToolServer:
+        self._tool_server._exiting_results = self._exiting_results
+        return self._tool_server
+
+    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
+        pass
 
     async def run(self, input: str, session: Session) -> str:
         self._calls.append((input, session))
@@ -48,6 +61,9 @@ def _make_transition_tool() -> Tool:
         return state
 
     return transition
+
+
+# -- _format_messages tests --
 
 
 def test_format_messages_user_message():
@@ -78,48 +94,10 @@ def test_format_messages_skips_empty_assistant():
     assert _format_messages(msgs) == ""
 
 
-def test_build_tool_preamble_empty():
-    assert _build_tool_preamble([]) == ""
+# -- AcpAgent.call() tests --
 
 
-def test_build_tool_preamble_lists_tools():
-    tool = _make_transition_tool()
-    preamble = _build_tool_preamble([tool])
-    assert "TOOL_CALL:" in preamble
-    assert "transition" in preamble
-    assert "state" in preamble
-
-
-def test_parse_tool_call_no_match():
-    assert _parse_tool_call_line("Just some text") is None
-
-
-def test_parse_tool_call_empty():
-    assert _parse_tool_call_line("") is None
-
-
-def test_parse_tool_call_valid():
-    result = _parse_tool_call_line('TOOL_CALL: transition({"state": "done"})')
-    assert result == ("transition", {"state": "done"})
-
-
-def test_parse_tool_call_with_surrounding_text():
-    text = 'I think we should move on.\nTOOL_CALL: transition({"state": "review"})\nThat is all.'
-    result = _parse_tool_call_line(text)
-    assert result == ("transition", {"state": "review"})
-
-
-def test_parse_tool_call_malformed_json():
-    result = _parse_tool_call_line("TOOL_CALL: transition({bad json})")
-    assert result is None
-
-
-def test_parse_tool_call_nested_args():
-    result = _parse_tool_call_line('TOOL_CALL: foo({"a": {"b": 1}})')
-    assert result == ("foo", {"a": {"b": 1}})
-
-
-async def test_call_no_tool_call_returns_message_and_empty_list():
+async def test_call_no_exiting_results_returns_message_and_empty_list():
     transport = FakeTransport(responses=["Hello, I am an ACP agent."])
     agent = AcpAgent(name="bot", transport=transport)
     messages: list[Message] = [UserMessage(message="Hi")]
@@ -133,15 +111,40 @@ async def test_call_no_tool_call_returns_message_and_empty_list():
     assert session.messages_sent_count == 2
 
 
-async def test_call_tool_call_returns_tool_result():
-    transport = FakeTransport(
-        responses=['Transitioning.\nTOOL_CALL: transition({"state": "done"})']
+async def test_call_pushes_tools_to_transport():
+    transport = FakeTransport(responses=["No tool call."])
+    transition_tool = _make_transition_tool()
+    agent = AcpAgent(name="bot", transport=transport)
+    messages: list[Message] = [UserMessage(message="go")]
+
+    session = agent.create_session()
+    await agent.call(messages, transition_tool, session=session)
+    tool_server = await agent.transport.get_tool_server(session)
+
+    assert tool_server._tools == {"transition": transition_tool}
+
+
+class _ExitingTransport(FakeTransport, key="exiting"):
+    """FakeTransport that simulates exiting results after run()."""
+
+    _capture: ToolCallCapture | None = PrivateAttr(default=None)
+
+    async def run(self, input: str, session: Session) -> str:
+        result = await super().run(input, session)
+        if self._capture is not None:
+            self._exiting_results.append(self._capture)
+        return result
+
+
+async def test_call_with_exiting_result_returns_tool_results():
+    """When the ToolServer captures a return_to_workflow call, it surfaces as ToolResult."""
+    transition_tool = _make_transition_tool()
+    transport = _ExitingTransport(responses=["Transitioning now."])
+    transport._capture = ToolCallCapture(
+        tool=transition_tool,
+        arguments={"state": "done"},
+        result="done",
     )
-
-    def transition(state: str) -> str:
-        return state
-
-    transition_tool = Tool.from_function(transition, return_to_workflow=True)
 
     agent = AcpAgent(name="bot", transport=transport)
     messages: list[Message] = [UserMessage(message="proceed")]
@@ -152,20 +155,28 @@ async def test_call_tool_call_returns_tool_result():
     assert len(results) == 1
     assert results[0].return_to_workflow is True
     assert results[0].tool_call.name == "transition"
-    assert results[0].tool_call.kwargs == {"state": "done"}
+    assert results[0].result == "done"
 
 
-async def test_call_unknown_tool_returns_error_result():
-    transport = FakeTransport(responses=['TOOL_CALL: nonexistent({"x": 1})'])
+async def test_call_exiting_result_with_error():
+    """ToolCallCapture with an error is surfaced as an error ToolResult."""
+    transition_tool = _make_transition_tool()
+    transport = _ExitingTransport(responses=["Trying."])
+    transport._capture = ToolCallCapture(
+        tool=transition_tool,
+        arguments={"state": "done"},
+        result=None,
+        error=ValueError("kaboom"),
+    )
+
     agent = AcpAgent(name="bot", transport=transport)
-    messages: list[Message] = [UserMessage(message="go")]
-    session = Session()
-
-    response, results = await agent.call(messages, session=session)
+    response, results = await agent.call(
+        [UserMessage(message="go")], transition_tool, session=Session()
+    )
 
     assert len(results) == 1
     assert results[0].is_error is True
-    assert "nonexistent" in results[0].result
+    assert "kaboom" in results[0].result
 
 
 class _ErrorTransport(FakeTransport, key="error"):
@@ -214,64 +225,18 @@ async def test_call_sends_only_new_messages_on_second_call():
     assert "first" not in second_input
 
 
-async def test_call_includes_tool_preamble_in_input():
+async def test_call_does_not_include_tool_preamble():
+    """Tools are pushed via set_tools, not embedded in the text input."""
     transport = FakeTransport(responses=["No tool needed."])
-
-    def transition(state: str) -> str:
-        """Transition workflow."""
-        return state
-
-    transition_tool = Tool.from_function(transition, return_to_workflow=True)
+    transition_tool = _make_transition_tool()
 
     agent = AcpAgent(name="bot", transport=transport)
     messages: list[Message] = [UserMessage(message="go")]
     await agent.call(messages, transition_tool, session=Session())
 
     call_input, _ = transport._calls[0]
-    assert "TOOL_CALL:" in call_input
-    assert "transition" in call_input
-
-
-async def test_call_tool_execution_error_returns_error_result():
-    transport = FakeTransport(responses=['TOOL_CALL: boom({"x": 1})'])
-
-    def boom(x: int) -> str:
-        raise ValueError("kaboom")
-
-    boom_tool = Tool.from_function(boom, return_to_workflow=True)
-
-    agent = AcpAgent(name="bot", transport=transport)
-    response, results = await agent.call([UserMessage(message="go")], boom_tool, session=Session())
-
-    assert len(results) == 1
-    assert results[0].is_error is True
-    assert "kaboom" in results[0].result
-
-
-async def test_call_non_workflow_tool_continues_loop():
-    """A tool without return_to_workflow causes a second transport.run() call."""
-    transport = FakeTransport(
-        responses=[
-            'TOOL_CALL: lookup({"key": "foo"})',
-            "The value is bar.",
-        ]
-    )
-
-    def lookup(key: str) -> str:
-        return "bar"
-
-    lookup_tool = Tool.from_function(lookup, return_to_workflow=False)
-
-    agent = AcpAgent(name="bot", transport=transport)
-    messages: list[Message] = [UserMessage(message="what is foo?")]
-
-    response, results = await agent.call(messages, lookup_tool, session=Session())
-
-    assert len(transport._calls) == 2
-    assert results == []
-    assert "bar" in next((c.text for c in response.get_content(TextContent)), "")
-    second_input, _ = transport._calls[1]
-    assert "Tool result (lookup)" in second_input
+    assert "TOOL_CALL:" not in call_input
+    assert "transition" not in call_input
 
 
 async def test_close_delegates_to_transport():
@@ -287,12 +252,20 @@ class _PromptTransport(AcpTransport):
         self._results = list(results)
         self._call_count = 0
         self._resolved: dict[str, bool] = {}
+        self._tool_server = ToolServer()
+
+    async def create_session(self) -> Session:
+        return Session(session_id="mock-session")
+
+    async def cleanup_session(self, session: Session) -> None:
+        raise NotImplementedError
+
+    async def get_tool_server(self, session: Session) -> ToolServer:
+        return self._tool_server
 
     async def run(self, input: str, session: Session) -> str | PermissionPrompt:
         result = self._results[self._call_count]
         self._call_count += 1
-        if session.session_id is None:
-            session.session_id = "mock-session"
         return result
 
     async def close(self) -> None:

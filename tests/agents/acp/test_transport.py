@@ -27,6 +27,7 @@ def _make_mock_conn(session_id: str = "test-session-id") -> MagicMock:
     conn = MagicMock()
     conn.initialize = AsyncMock()
     conn.new_session = AsyncMock(return_value=MagicMock(session_id=session_id))
+    conn.close_session = AsyncMock(return_value=None)
     conn.prompt = AsyncMock()
     return conn
 
@@ -56,29 +57,23 @@ async def test_stdio_run_initializes_on_first_call():
     conn.initialize.assert_awaited_once_with(protocol_version=1)
 
 
-async def test_stdio_run_creates_session_on_first_call():
-    conn = _make_mock_conn(session_id="sess-abc")
-    cm = _make_spawn_cm(conn)
-
-    with patch(_spawn_agent_process, return_value=cm):
-        transport = StdioAcpTransport(command=["node", "agent.js"])
-        session = Session()
-        await transport.run("hello", session)
-
-    conn.new_session.assert_awaited_once()
-    assert session.session_id == "sess-abc"
-
-
 async def test_stdio_run_reuses_session_on_second_call():
     conn = _make_mock_conn(session_id="sess-abc")
     cm = _make_spawn_cm(conn)
 
     with patch(_spawn_agent_process, return_value=cm):
         transport = StdioAcpTransport(command=["node", "agent.js"])
+
+        # First call initializes session
+        session = Session()
+        await transport.run("hello", session)
+        conn.new_session.assert_awaited_once()
+        conn.reset_mock()
+        assert session.session_id == "sess-abc"
+
         session = Session(session_id="sess-abc")  # already initialized
         await transport.run("second call", session)
-
-    conn.new_session.assert_not_awaited()
+        conn.new_session.assert_not_awaited()
 
 
 async def test_stdio_run_does_not_reinitialize_on_second_call():

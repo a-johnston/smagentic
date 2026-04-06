@@ -8,12 +8,14 @@ from typing import Any
 
 from acp import (
     CreateTerminalResponse,
+    PromptResponse,
     ReadTextFileResponse,
     TerminalOutputResponse,
     WaitForTerminalExitResponse,
     spawn_agent_process,
     text_block,
 )
+from acp.client import ClientSideConnection
 from acp.interfaces import (
     AgentMessageChunk,
     AgentPlanUpdate,
@@ -34,16 +36,18 @@ from acp.schema import (
     AllowedOutcome,
     DeniedOutcome,
     EnvVariable,
+    HttpMcpServer,
     RequestPermissionResponse,
 )
 from pydantic import PrivateAttr
 
+from smagentic.agents.acp.tool_server import ToolServer
 from smagentic.agents.acp.unified_tool_call import UnifiedToolCall
 from smagentic.agents.session import Session
 from smagentic.magic import MagicModel
 from smagentic.messages import PermissionPrompt
 from smagentic.permissions import permission_from_tool_call
-from smagentic.tool import ToolKind
+from smagentic.tool import Tool, ToolKind
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +75,7 @@ class AcpClient(Client):
     def reset(self, session_id: str) -> None:
         self._parts[session_id] = []
 
-    def collected(self, session_id: str) -> str:
+    def collected_response(self, session_id: str) -> str:
         return "\n".join(self._parts.pop(session_id, []))
 
     async def session_update(
@@ -168,11 +172,26 @@ class AcpClient(Client):
 
 class AcpTransport(MagicModel, abstract=True):
     @abstractmethod
+    async def create_session(self) -> Session:
+        raise NotImplementedError
+
+    @abstractmethod
+    async def cleanup_session(self, session: Session) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
     async def run(self, input: str, session: Session) -> str | PermissionPrompt:
         raise NotImplementedError
 
+    @abstractmethod
+    async def get_tool_server(self, session: Session) -> ToolServer:
+        """Return the managed tool server for the given session."""
+        raise NotImplementedError
+
+    @abstractmethod
     def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
-        pass
+        """Resolve a pending permission request."""
+        raise NotImplementedError
 
     @abstractmethod
     async def close(self) -> None:
@@ -183,10 +202,13 @@ class StdioAcpTransport(AcpTransport):
     command: list[str]
 
     _client: AcpClient = PrivateAttr(default=None)  # type: ignore[assignment]
-    _conn: Any | None = PrivateAttr(default=None)
+    _conn: ClientSideConnection | None = PrivateAttr(default=None)
     _cm: Any | None = PrivateAttr(default=None)
+    _tool_servers: dict[str, ToolServer] = PrivateAttr(default_factory=dict)
+    _pending_tools: list[Tool] = PrivateAttr(default_factory=list)
+    _last_session_id: str | None = PrivateAttr(default=None)
     _sessions: dict[str, Session] = PrivateAttr(default_factory=dict)
-    _prompt_tasks: dict[str, asyncio.Task[None]] = PrivateAttr(default_factory=dict)
+    _prompt_tasks: dict[str, asyncio.Task[PromptResponse]] = PrivateAttr(default_factory=dict)
     _pending_permissions: dict[str, asyncio.Future[bool]] = PrivateAttr(default_factory=dict)
     _permission_queues: dict[str, asyncio.Queue[PermissionPrompt]] = PrivateAttr(
         default_factory=dict
@@ -245,70 +267,102 @@ class StdioAcpTransport(AcpTransport):
 
     def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
         future = self._pending_permissions.pop(tool_call_id, None)
-        if future is not None and not future.done():
+        if future is not None:
             future.set_result(allowed)
 
-    async def _ensure_connected(self) -> None:
-        if self._conn is not None:
-            return
-        cmd, *args = self.command
-        cm = spawn_agent_process(self._client, cmd, *args)
-        conn, _ = await cm.__aenter__()
-        self._cm = cm
-        self._conn = conn
-        await conn.initialize(protocol_version=1)
+    async def _ensure_connected(self) -> ClientSideConnection:
+        if self._conn is None:
+            cmd, *args = self.command
+            cm = spawn_agent_process(self._client, cmd, *args)
+            conn, _ = await cm.__aenter__()
+            self._cm = cm
+            self._conn = conn
+            await conn.initialize(protocol_version=1)
+        return self._conn
+
+    async def _ensure_session(self, session: Session) -> str:
+        if not session.session_id:
+            new_session = await self.create_session()
+            if not new_session.session_id:
+                raise RuntimeError("Failed to create new session_id")
+            session.session_id = new_session.session_id
+        elif session.session_id not in self._tool_servers:
+            raise ValueError("Invalid session")
+
+        if session.session_id not in self._permission_queues:
+            self._permission_queues[session.session_id] = asyncio.Queue()
+        self._sessions[session.session_id] = session
+        return session.session_id
+
+    async def get_tool_server(self, session: Session) -> ToolServer:
+        return self._tool_servers[await self._ensure_session(session)]
 
     async def run(self, input: str, session: Session) -> str | PermissionPrompt:
-        await self._ensure_connected()
-        assert self._conn is not None
+        conn = await self._ensure_connected()
+        session_id = await self._ensure_session(session)
 
-        if session.session_id is None:
-            new_session = await self._conn.new_session(cwd=os.getcwd(), mcp_servers=[])
-            session.session_id = new_session.session_id
+        if session_id not in self._prompt_tasks:
+            self._client.reset(session_id)
+            prompt_task = conn.prompt(session_id=session_id, prompt=[text_block(input)])
+            self._prompt_tasks[session_id] = asyncio.create_task(prompt_task)
 
-        sid = session.session_id
-        assert sid is not None
-        self._sessions[sid] = session
-
-        if sid not in self._prompt_tasks:
-            self._client.reset(sid)
-            self._prompt_tasks[sid] = asyncio.create_task(
-                self._conn.prompt(
-                    session_id=sid,
-                    prompt=[text_block(input)],
-                )
-            )
-
-        if sid not in self._permission_queues:
-            self._permission_queues[sid] = asyncio.Queue()
-
-        prompt_task = self._prompt_tasks[sid]
-        queue_waiter = asyncio.create_task(self._permission_queues[sid].get())
+        prompt_task = self._prompt_tasks[session_id]
+        # TODO: Redesign this to handle multiple permission requests by handling them seperately
+        # from tasks and queueing them directly from the permission request handler.
+        queue_waiter = asyncio.create_task(self._permission_queues[session_id].get())
         done, _ = await asyncio.wait(
             {prompt_task, queue_waiter},
             return_when=asyncio.FIRST_COMPLETED,
         )
 
-        if prompt_task in done:
-            prompt_task.result()
-            del self._prompt_tasks[sid]
-            del self._sessions[sid]
-            self._permission_queues.pop(sid, None)
-            queue_waiter.cancel()
-            return self._client.collected(sid)
+        if queue_waiter in done:
+            return queue_waiter.result()
 
-        # Permission prompt surfaced from queue
-        return queue_waiter.result()
+        prompt_task.result()
+        self._prompt_tasks.pop(session_id)
+        queue_waiter.cancel()
+        return self._client.collected_response(session_id)
+
+    async def create_session(self) -> Session:
+        conn = await self._ensure_connected()
+        tool_server = ToolServer()
+        await tool_server.start()
+
+        http_server = HttpMcpServer(
+            type="http",
+            name="smagentic-tools",
+            url=tool_server.url,
+            headers=[],
+        )
+
+        response = await conn.new_session(cwd=os.getcwd(), mcp_servers=[http_server])
+        session = Session(session_id=response.session_id)
+        self._tool_servers[response.session_id] = tool_server
+        return session
+
+    async def cleanup_session(self, session: Session) -> None:
+        if not (session_id := session.session_id):
+            return
+        self._sessions.pop(session_id, None)
+        if permission_queue := self._permission_queues.pop(session_id, None):
+            permission_queue.shutdown()
+        if prompt_task := self._prompt_tasks.pop(session_id, None):
+            prompt_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await prompt_task
+        if tool_server := self._tool_servers.pop(session_id, None):
+            await tool_server.close()
+            conn = await self._ensure_connected()
+            await conn.close_session(session_id=session_id)
 
     async def close(self) -> None:
-        for task in self._prompt_tasks.values():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        self._prompt_tasks.clear()
-        self._sessions.clear()
+        for session in list(self._sessions.values()):
+            await self.cleanup_session(session)
         self._permission_queues.clear()
         if self._cm is not None:
             await self._cm.__aexit__(None, None, None)
             self._cm = None
             self._conn = None
+        for server in self._tool_servers.values():
+            await server.close()
+        self._tool_servers.clear()

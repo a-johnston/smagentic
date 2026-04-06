@@ -1,13 +1,11 @@
 # smagentic/agents/acp.py
-import asyncio
-import inspect
-import json
 import logging
 from collections.abc import Sequence
-from typing import Any, Self
+from typing import Self
 
 from pydantic import model_validator
 
+from smagentic.agents.acp.tool_server import ToolCallCapture
 from smagentic.agents.acp.transport import AcpTransport
 from smagentic.agents.agent import Agent, AgentReentry, PermissionAgentReentry
 from smagentic.agents.session import Session
@@ -43,44 +41,21 @@ def _format_messages(messages: Sequence[Message], prefix: str = "") -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def _build_tool_preamble(tools: Sequence[Tool]) -> str:
-    if not tools:
-        return ""
-    lines = [
-        "You have the following tools available. To invoke a tool, respond with exactly one line:",
-        'TOOL_CALL: tool_name({"param": "value"})',
-        "",
-        "Tools:",
-    ]
-    for t in tools:
-        params = ", ".join(
-            f"{pname}: {prop.get('type', 'any')}"
-            for pname, prop in t.parameters.get("properties", {}).items()
+def _capture_to_result(capture: ToolCallCapture, call_id: str) -> ToolResult:
+    """Convert a ToolCallCapture from the ToolServer into a smagentic ToolResult."""
+    tool_call = ToolCall(id=call_id, name=capture.tool.name, kwargs=capture.arguments)
+    if capture.error is not None:
+        return ToolResult(
+            tool_call=tool_call,
+            result=f"Error: {capture.error}",
+            is_error=True,
+            return_to_workflow=capture.tool.return_to_workflow,
         )
-        lines.append(f"- {t.name}({params}) — {t.description}")
-    return "\n".join(lines)
-
-
-def _parse_tool_call_line(text: str) -> tuple[str, dict[str, Any]] | None:
-    for line in text.splitlines():
-        line = line.strip()
-        if not line.startswith("TOOL_CALL:"):
-            continue
-        rest = line[len("TOOL_CALL:") :].strip()
-        paren_pos = rest.find("(")
-        if paren_pos == -1:
-            continue
-        name = rest[:paren_pos].strip()
-        args_str = rest[paren_pos + 1 :]
-        if args_str.endswith(")"):
-            args_str = args_str[:-1]
-        try:
-            kwargs = json.loads(args_str)
-            if isinstance(kwargs, dict):
-                return name, kwargs
-        except json.JSONDecodeError, ValueError:
-            pass
-    return None
+    return ToolResult(
+        tool_call=tool_call,
+        result=capture.result,
+        return_to_workflow=capture.tool.return_to_workflow,
+    )
 
 
 class AcpAgent(Agent):
@@ -106,67 +81,34 @@ class AcpAgent(Agent):
         session: Session | None = None,
     ) -> tuple[AssistantMessage, list[ToolResult]]:
         session = session or Session()
-        all_tools = list(extra_tools)
-        tool_map = {t.name: t for t in all_tools}
 
-        while True:
-            prefix_parts = [p for p in [self.system_prompt, _build_tool_preamble(all_tools)] if p]
-            prefix = "\n\n".join(prefix_parts)
-            new_messages = messages[session.messages_sent_count :]
-            run_input = _format_messages(new_messages, prefix=prefix)
+        tool_server = await self.transport.get_tool_server(session)
+        tool_server.set_tools(list(extra_tools))
 
-            try:
-                run_result = await self.transport.run(run_input, session)
-            except Exception as exc:
-                log.exception("ACP transport run failed")
-                return AssistantMessage(content=[TextContent(text=f"ACP error: {exc}")]), []
+        new_messages = messages[session.messages_sent_count :]
+        run_input = _format_messages(new_messages, prefix=self.system_prompt)
 
-            if isinstance(run_result, PermissionPrompt):
-                return AssistantMessage(content=[run_result]), []
-            if not isinstance(run_result, str):
-                raise RuntimeError(f"Unexpected transport result type: {type(run_result)}")
-            response_text = run_result
-            response = AssistantMessage(content=[TextContent(text=response_text)])
-            messages.append(response)
-            session.messages_sent_count = len(messages)
+        try:
+            run_result = await self.transport.run(run_input, session)
+        except Exception as exc:
+            log.exception("ACP transport run failed")
+            return AssistantMessage(content=[TextContent(text=f"ACP error: {exc}")]), []
 
-            parsed = _parse_tool_call_line(response_text)
-            if parsed is None:
-                return response, []
+        if isinstance(run_result, PermissionPrompt):
+            return AssistantMessage(content=[run_result]), []
+        if not isinstance(run_result, str):
+            raise RuntimeError(f"Unexpected transport result type: {type(run_result)}")
 
-            name, kwargs = parsed
-            tool = tool_map.get(name)
-            call_id = f"acp-{session.messages_sent_count}"
+        response = AssistantMessage(content=[TextContent(text=run_result)])
+        messages.append(response)
+        session.messages_sent_count = len(messages)
 
-            if tool is None:
-                error_result = ToolResult(
-                    tool_call=ToolCall(id=call_id, name=name, kwargs=kwargs),
-                    result=f"Error: unknown tool '{name}'",
-                    is_error=True,
-                )
-                return response, [error_result]
+        # Check for workflow-exiting tool calls that were captured by the ToolServer
+        exiting_results = tool_server.get_exiting_tool_calls()
+        if exiting_results:
+            results = [
+                _capture_to_result(cap, f"acp-mcp-{i}") for i, cap in enumerate(exiting_results)
+            ]
+            return response, results
 
-            try:
-                if inspect.iscoroutinefunction(tool.handler):
-                    output = await tool.handler(**kwargs)
-                else:
-                    output = await asyncio.to_thread(tool.get_callable(), **kwargs)
-                tool_result = ToolResult(
-                    tool_call=ToolCall(id=call_id, name=name, kwargs=kwargs),
-                    result=output,
-                    return_to_workflow=tool.return_to_workflow,
-                )
-            except Exception as exc:
-                log.exception("Tool '%s' raised", name)
-                tool_result = ToolResult(
-                    tool_call=ToolCall(id=call_id, name=name, kwargs=kwargs),
-                    result=f"Error: {exc}",
-                    is_error=True,
-                    return_to_workflow=tool.return_to_workflow,
-                )
-
-            if tool_result.return_to_workflow:
-                return response, [tool_result]
-
-            messages.append(ToolMessage(tool_results=[tool_result]))
-            # _session.messages_sent_count not updated here — ToolMessage is sent on next iteration
+        return response, []
