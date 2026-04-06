@@ -1,7 +1,5 @@
-from pydantic import Field
-
-from smagentic.agents.permissions import Permission
 from smagentic.magic import MagicModel
+from smagentic.messages import PermissionPrompt
 from smagentic.task import FinalizedTaskStep, PendingTaskStep, TaskStep
 
 
@@ -11,7 +9,6 @@ class Action(MagicModel, abstract=True):
 
 class NextAction(Action):
     task: PendingTaskStep
-    spawned_steps: list[PendingTaskStep] = Field(default_factory=list)
 
 
 class PendingAction(Action):
@@ -22,8 +19,7 @@ class PendingAction(Action):
 
 class PermissionAction(Action):
     task: PendingTaskStep
-    permission: Permission
-    tool_call_id: str
+    prompt: PermissionPrompt
     role: str
 
 

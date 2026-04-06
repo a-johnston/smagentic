@@ -11,13 +11,13 @@ from acp.schema import (
 )
 
 from smagentic.agents.acp.transport import AcpClient, StdioAcpTransport
-from smagentic.agents.permissions import (
+from smagentic.agents.session import Session
+from smagentic.messages import PermissionPrompt
+from smagentic.permissions import (
     ExecutePermission,
     Permissions,
     ReadPermission,
 )
-from smagentic.agents.session import Session
-from smagentic.messages import PermissionPrompt
 from smagentic.tool import ToolKind
 
 _spawn_agent_process = "smagentic.agents.acp.transport.spawn_agent_process"

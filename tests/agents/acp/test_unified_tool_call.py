@@ -9,7 +9,6 @@ from smagentic.agents.acp import UnifiedToolCall
 def build[T: ToolCallStart | ToolCallUpdate](cls: type[T], **kwargs) -> T:
     if cls == ToolCallStart:
         kwargs["session_update"] = "tool_call"
-    print(kwargs)
     return cls.model_validate(kwargs)
 
 

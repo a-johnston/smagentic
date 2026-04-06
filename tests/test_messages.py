@@ -1,5 +1,5 @@
-from smagentic.agents.permissions import ExecutePermission
 from smagentic.messages import AssistantMessage, Content, PermissionPrompt
+from smagentic.permissions import ExecutePermission
 
 
 def test_permission_prompt_is_content():

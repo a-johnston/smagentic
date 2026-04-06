@@ -1,18 +1,14 @@
-"""Tests for sub-workflow spawning."""
-
 import pytest
 
-from smagentic import CommonAgent, Runner
+from smagentic import CommonAgent
 from smagentic.actions import NextAction, StopAction
-from smagentic.context import RunnerContext, reset_runner_context, use_runner_context
+from smagentic.context import AppContext, use_app_context
 from smagentic.messages import AssistantMessage, TextContent, ToolCall
 from smagentic.store.store import MemoryTaskStore
 from smagentic.task import InitialTaskStep, PendingTaskStep, SpawnResult
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
 from smagentic.workflows.fsm.agent_state import make_spawn_tool
-from tests.helpers import MockProvider, make_transition_response
-
-# --- SpawnResult model ---
+from tests.helpers import MockProvider, make_transition_response, runner_in_context
 
 
 def test_spawn_result_fields():
@@ -20,9 +16,6 @@ def test_spawn_result_fields():
     assert r.workflow_name == "build"
     assert r.status == "success"
     assert r.last_message == "done"
-
-
-# --- make_spawn_tool ---
 
 
 def _make_task() -> PendingTaskStep:
@@ -42,66 +35,43 @@ def _make_simple_workflow() -> StateMachineWorkflow:
     )
 
 
-def test_spawn_tool_validates_workflow_name():
+async def test_spawn_tool_validates_workflow_name():
     task = _make_task()
-    spawned: list[PendingTaskStep] = []
-    tool = make_spawn_tool({"child": _make_simple_workflow()}, task, spawned)
+    tool = make_spawn_tool(task)
 
-    with pytest.raises(ValueError, match="Unknown workflow 'nonexistent'"):
-        tool(workflow_name="nonexistent", message="go")
+    with (
+        use_app_context(AppContext.create()),
+        pytest.raises(ValueError, match="Unknown workflow 'nonexistent'"),
+    ):
+        await tool(workflow_name="nonexistent", message="go")
 
 
-def test_spawn_tool_creates_pending_step():
+async def test_spawn_tool_creates_pending_step():
     task = _make_task()
-    spawned: list[PendingTaskStep] = []
     workflow = _make_simple_workflow()
-    tool = make_spawn_tool({"child": workflow}, task, spawned)
-
-    result = tool(workflow_name="child", message="build this")
-
-    assert len(spawned) == 1
-    assert spawned[0].workflow_name == "child"
-    assert spawned[0].state_name == "work"  # initial_state of child workflow
+    async with runner_in_context(workflow) as app_ctx:
+        tool = make_spawn_tool(task)
+        result = await tool(workflow_name="child", message="build this")
+        actions = [x async for x in app_ctx.runner.actions(NextAction, stop_at=StopAction)]
+        tool = make_spawn_tool(task)
+    assert len(task.spawned_task_ids) == 1
+    assert len(actions) == 2
+    assert actions[0].task.workflow_name == "child"
+    assert actions[0].task.state_name == "work"
     assert "Spawned workflow 'child'" in result
 
 
-def test_spawn_tool_records_task_id():
+async def test_spawn_tool_multiple_spawns():
     task = _make_task()
-    spawned: list[PendingTaskStep] = []
-    tool = make_spawn_tool({"child": _make_simple_workflow()}, task, spawned)
+    workflow = _make_simple_workflow()
+    async with runner_in_context(workflow):
+        tool = make_spawn_tool(task)
 
-    tool(workflow_name="child", message="go")
+        await tool(workflow_name="child", message="task 1")
+        await tool(workflow_name="child", message="task 2")
 
-    assert len(task.spawned_task_ids) == 1
-    assert task.spawned_task_ids[0] == spawned[0].task_id
-
-
-def test_spawn_tool_multiple_spawns():
-    task = _make_task()
-    spawned: list[PendingTaskStep] = []
-    tool = make_spawn_tool({"child": _make_simple_workflow()}, task, spawned)
-
-    tool(workflow_name="child", message="task 1")
-    tool(workflow_name="child", message="task 2")
-
-    assert len(spawned) == 2
-    assert len(task.spawned_task_ids) == 2
-    assert spawned[0].task_id != spawned[1].task_id
-
-
-def test_spawn_tool_inherits_parent_context():
-    task = _make_task()
-    task.context["project"] = "alpha"
-    spawned: list[PendingTaskStep] = []
-    tool = make_spawn_tool({"child": _make_simple_workflow()}, task, spawned)
-
-    tool(workflow_name="child", message="go")
-
-    # The spawned task's context should include parent context
-    assert spawned[0].context.get("project") == "alpha"
-
-
-# --- resolve_spawns on MemoryTaskStore ---
+        assert len(task.spawned_task_ids) == 2
+        assert task.spawned_task_ids[0] != task.spawned_task_ids[1]
 
 
 async def test_resolve_spawns_all_complete():
@@ -139,26 +109,6 @@ async def test_resolve_spawns_empty_list():
     assert results == {}
 
 
-# --- NextAction.spawned_steps ---
-
-
-def test_next_action_default_empty_spawned_steps():
-    task = _make_task()
-    action = NextAction(task=task)
-    assert action.spawned_steps == []
-
-
-def test_next_action_with_spawned_steps():
-    task = _make_task()
-    child_step = InitialTaskStep.create("child", "go").next_task("work")
-    action = NextAction(task=task, spawned_steps=[child_step])
-    assert len(action.spawned_steps) == 1
-    assert action.spawned_steps[0].workflow_name == "child"
-
-
-# --- PendingTaskStep.spawned_task_ids ---
-
-
 def test_pending_task_step_default_empty_spawned_ids():
     task = _make_task()
     assert task.spawned_task_ids == []
@@ -170,9 +120,6 @@ def test_spawned_ids_carried_through_next_task():
     finalized = task.finalize("done")
     next_step = finalized.next_task("review", spawned_task_ids=task.spawned_task_ids)
     assert next_step.spawned_task_ids == ["id-1", "id-2"]
-
-
-# --- Integration: spawn tool injected into AgentState ---
 
 
 def _make_spawn_response(workflow_name: str, message: str, tool_id: str = "s1") -> AssistantMessage:
@@ -189,8 +136,8 @@ def _make_spawn_response(workflow_name: str, message: str, tool_id: str = "s1") 
     )
 
 
-async def test_agent_state_injects_spawn_tool_when_runner_context_set():
-    """When RunnerContext has workflows, the spawn_workflow tool should be available."""
+async def test_agent_state_injects_spawn_tool_when_app_context_set():
+    """When AppContext has workflows, the spawn_workflow tool should be available."""
     provider = MockProvider(
         responses=[
             _make_spawn_response("child", "build this"),
@@ -202,28 +149,18 @@ async def test_agent_state_injects_spawn_tool_when_runner_context_set():
 
     child_workflow = _make_simple_workflow()
     task = _make_task()
-    spawned_steps: list[PendingTaskStep] = []
 
-    token = use_runner_context(RunnerContext(workflows={"child": child_workflow}))
-    try:
-        result = await state.execute(task, spawned_steps=spawned_steps)
-    finally:
-        reset_runner_context(token)
+    async with runner_in_context(child_workflow):
+        result = await state.execute(task)
 
     assert isinstance(result, PendingTaskStep)
     assert result.state_name == "done"
-    assert len(spawned_steps) == 1
-    assert spawned_steps[0].workflow_name == "child"
-    # The spawned IDs should be carried forward to the result step
-    assert len(result.spawned_task_ids) == 1
-    assert result.spawned_task_ids[0] == spawned_steps[0].task_id
-
-    # Verify spawn_workflow was in the tools list
+    assert len(task.spawned_task_ids) == 1
     assert "spawn_workflow" in provider.tools_in_calls[0]
 
 
-async def test_agent_state_without_runner_context_no_spawn_tool():
-    """When no RunnerContext is set, spawn_workflow should not be available."""
+async def test_agent_state_without_app_context_no_spawn_tool():
+    """When no AppContext is set, spawn_workflow should not be available."""
     provider = MockProvider(responses=[make_transition_response("done", "done")])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="")
     state = AgentState(agent=agent, transitions=["done"], state_prompt="work")
@@ -232,9 +169,6 @@ async def test_agent_state_without_runner_context_no_spawn_tool():
     await state.execute(task)
 
     assert "spawn_workflow" not in provider.tools_in_calls[0]
-
-
-# --- Integration: full runner with spawn ---
 
 
 async def test_runner_spawn_and_collect():
@@ -283,17 +217,13 @@ async def test_runner_spawn_and_collect():
         },
     )
 
-    runner = Runner()
-    async with runner.start(parent_workflow, child_workflow):
-        initial = InitialTaskStep.create(workflow_name="parent", message="start")
-        task = parent_workflow.process_initial_step(initial)
-        future = await runner.submit(task)
-        result = await future
+    async with runner_in_context(parent_workflow, child_workflow) as app_ctx:
+        result = await app_ctx.runner.run(parent_workflow, "start")
 
     assert isinstance(result, StopAction)
     assert result.task.workflow_name == "parent"
     # The review step should have spawn results in context
-    review_step = result.task.previous  # review → done finalized
+    review_step = result.task.previous
     assert "__spawn_results__" in review_step.context
 
 
@@ -326,13 +256,8 @@ async def test_runner_blocked_task_requeued_on_child_completion():
         },
     )
 
-    # Use a runner that can handle both workflows
-    runner = Runner()
-    async with runner.start(parent_workflow, child_workflow):
-        initial = InitialTaskStep.create(workflow_name="parent", message="go")
-        task = parent_workflow.process_initial_step(initial)
-        future = await runner.submit(task)
-        result = await future
+    async with runner_in_context(parent_workflow, child_workflow) as app_ctx:
+        result = await app_ctx.runner.run(parent_workflow, "go")
 
     assert isinstance(result, StopAction)
     assert result.task.workflow_name == "parent"

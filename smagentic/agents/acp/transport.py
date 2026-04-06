@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import os
 from abc import abstractmethod
 from collections.abc import Callable, Coroutine
@@ -38,13 +39,13 @@ from acp.schema import (
 from pydantic import PrivateAttr
 
 from smagentic.agents.acp.unified_tool_call import UnifiedToolCall
-from smagentic.agents.permissions import permission_from_tool_call
 from smagentic.agents.session import Session
 from smagentic.magic import MagicModel
 from smagentic.messages import PermissionPrompt
+from smagentic.permissions import permission_from_tool_call
 from smagentic.tool import ToolKind
 
-log = __import__("logging").getLogger(__name__)
+log = logging.getLogger(__name__)
 
 _PermissionHandler = Callable[
     [list[PermissionOption], str, ToolCallUpdate],

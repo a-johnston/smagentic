@@ -6,7 +6,7 @@ from abc import abstractmethod
 from pydantic import Field
 
 from smagentic.agents.session import Session
-from smagentic.magic import NamedMagicModel
+from smagentic.magic import MagicModel, NamedMagicModel
 from smagentic.messages import (
     AssistantMessage,
     Message,
@@ -22,6 +22,15 @@ from smagentic.util import partition
 log = logging.getLogger(__name__)
 
 
+class AgentReentry(MagicModel):
+    """Base message type for passing information to an agent."""
+
+
+class PermissionAgentReentry(AgentReentry):
+    tool_call_id: str
+    allowed: bool
+
+
 class Agent(NamedMagicModel, abstract=True, default="common"):
     system_prompt: str = Field(default="")
     role: str = Field(default="")
@@ -29,7 +38,7 @@ class Agent(NamedMagicModel, abstract=True, default="common"):
     def create_session(self) -> Session:
         return Session()
 
-    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
+    def apply_agent_reentry(self, agent_reentry: AgentReentry) -> None:
         pass
 
     @abstractmethod

@@ -2,16 +2,16 @@ import pytest
 
 from smagentic.actions import Action, NextAction, PendingAction, PermissionAction
 from smagentic.agents import CommonAgent
-from smagentic.agents.permissions import (
-    ExecutePermission,
-    PathPermission,
-    Permissions,
-)
 from smagentic.context import FileAccess
 from smagentic.messages import (
     AssistantMessage,
     PermissionPrompt,
     TextContent,
+)
+from smagentic.permissions import (
+    ExecutePermission,
+    PathPermission,
+    Permissions,
 )
 from smagentic.queue import PendingTaskStep
 from smagentic.task import FinalizedTaskStep, InitialTaskStep
@@ -218,28 +218,14 @@ def test_permission_action_roundtrip():
     task = _make_task()
     action = PermissionAction(
         task=task,
-        permission=ExecutePermission(allowed=False),
-        tool_call_id="tc-1",
+        prompt=PermissionPrompt(
+            title="foo",
+            tool_call_id="tc-1",
+            permission=ExecutePermission(allowed=False),
+        ),
         role="work",
     )
     assert_magic_roundtrip(Action, action)
-
-
-def test_permission_action_fields():
-    task = _make_task()
-    perm = ExecutePermission(allowed=False)
-    action = PermissionAction(
-        task=task,
-        permission=perm,
-        tool_call_id="tc-1",
-        role="work",
-    )
-    assert action.permission is perm
-    assert action.tool_call_id == "tc-1"
-    assert action.role == "work"
-
-
-# --- AgentState permission prompt handling ---
 
 
 def _make_permission_response() -> AssistantMessage:
@@ -263,9 +249,9 @@ async def test_agent_state_returns_permission_action_on_prompt():
     result = await state.execute(task)
 
     assert isinstance(result, PermissionAction)
-    assert result.tool_call_id == "tc-1"
-    assert isinstance(result.permission, ExecutePermission)
-    assert result.permission.allowed is False
+    assert result.prompt.tool_call_id == "tc-1"
+    assert isinstance(result.prompt.permission, ExecutePermission)
+    assert result.prompt.permission.allowed is False
     assert result.role == "state"  # defaults to state_name
 
 
@@ -292,7 +278,7 @@ async def test_agent_state_permission_returns_permission_action():
 
     assert isinstance(result, PermissionAction)
     assert result.task.state_name == task.state_name
-    assert result.tool_call_id == "tc-1"
+    assert result.prompt.tool_call_id == "tc-1"
 
 
 async def test_agent_state_reentry_resolves_permission():
@@ -334,18 +320,13 @@ async def test_agent_state_merges_accumulated_permissions():
     )
     task = _make_task()
     # Add accumulated permission that overrides the base deny
-    task.accumulated_permissions["state"] = Permissions(
-        permissions=[ExecutePermission(allowed=True)]
-    )
+    task.role_permissions["state"] = Permissions(permissions=[ExecutePermission(allowed=True)])
 
     result = await state.execute(task)
 
     assert isinstance(result, PermissionAction)
     # The accumulated permissions should be carried forward
-    assert "state" in result.task.accumulated_permissions
-
-
-# --- Scratch dir permissions in AgentState ---
+    assert "state" in result.task.role_permissions
 
 
 async def test_agent_state_scratch_dir_read_permissions():

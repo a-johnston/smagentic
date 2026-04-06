@@ -1,4 +1,3 @@
-# tests/test_acp_agent.py
 from pydantic import Field, PrivateAttr
 
 from smagentic.agents import Session
@@ -9,16 +8,19 @@ from smagentic.agents.acp.acp_agent import (
     _parse_tool_call_line,
 )
 from smagentic.agents.acp.transport import AcpTransport
+from smagentic.agents.agent import PermissionAgentReentry
 from smagentic.messages import (
     AssistantMessage,
     Message,
+    PermissionPrompt,
     TextContent,
     ToolCall,
     ToolMessage,
     ToolResult,
     UserMessage,
 )
-from smagentic.tool import Tool
+from smagentic.permissions import ExecutePermission
+from smagentic.tool import Tool, tool
 
 
 class FakeTransport(AcpTransport):
@@ -36,6 +38,7 @@ class FakeTransport(AcpTransport):
 
 
 def _make_transition_tool() -> Tool:
+    @tool(return_to_workflow=True)
     def transition(state: str) -> str:
         """Transition the workflow to the named state.
 
@@ -44,7 +47,7 @@ def _make_transition_tool() -> Tool:
         """
         return state
 
-    return Tool.from_function(transition, return_to_workflow=True)
+    return transition
 
 
 def test_format_messages_user_message():
@@ -116,9 +119,6 @@ def test_parse_tool_call_nested_args():
     assert result == ("foo", {"a": {"b": 1}})
 
 
-# --- call() behaviour ---
-
-
 async def test_call_no_tool_call_returns_message_and_empty_list():
     transport = FakeTransport(responses=["Hello, I am an ACP agent."])
     agent = AcpAgent(name="bot", transport=transport)
@@ -169,8 +169,6 @@ async def test_call_unknown_tool_returns_error_result():
 
 
 class _ErrorTransport(FakeTransport, key="error"):
-    """FakeTransport that always raises RuntimeError on run()."""
-
     error_msg: str = "kaboom"
 
     async def run(self, input: str, session: Session) -> str:
@@ -283,18 +281,6 @@ async def test_close_delegates_to_transport():
     assert transport._closed is True
 
 
-def test_acp_agent_exported_from_package():
-    from smagentic import AcpAgent as _AcpAgent  # noqa: PLC0415
-
-    assert _AcpAgent is AcpAgent
-
-
-# --- Permission prompt normal return and resolve_permission ---
-
-from smagentic.agents.permissions import ExecutePermission  # noqa: E402
-from smagentic.messages import PermissionPrompt  # noqa: E402
-
-
 class _PromptTransport(AcpTransport):
     def __init__(self, results: list) -> None:
         super().__init__()
@@ -342,5 +328,5 @@ async def test_acp_agent_resolve_permission_delegates_to_transport():
     transport = _PromptTransport(results=[prompt])
     agent = AcpAgent(name="test", transport=transport, system_prompt="")
 
-    agent.resolve_permission("tc-1", True)
+    agent.apply_agent_reentry(PermissionAgentReentry(tool_call_id="tc-1", allowed=True))
     assert transport._resolved == {"tc-1": True}

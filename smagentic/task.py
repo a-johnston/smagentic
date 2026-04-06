@@ -2,16 +2,15 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field
 
-from smagentic.agents.permissions import Permissions
 from smagentic.magic import MagicModel
+from smagentic.permissions import Permission, Permissions
 from smagentic.util import format_exc, get_fqn, uuid_str
 
-_MODEL_CONTEXT_KEY = "__models__"
+_MODEL_CONTEXT_KEY = "__smagentic_models__"
+_PERMISSIONS_KEY = "__smagentic_permissions__"
 
 
 class SpawnResult(BaseModel):
-    """Outcome of a completed sub-workflow run."""
-
     workflow_name: str
     status: str
     last_message: str
@@ -24,6 +23,8 @@ class TaskStep(MagicModel, abstract=True):
     step_id: str = Field(default_factory=uuid_str)
     step: int = 0
     context: dict[str, Any] = Field(default_factory=dict)
+    spawned_task_ids: list[str] = Field(default_factory=list)
+    role_permissions: dict[str, Permissions] = Field(default_factory=dict)
     maybe_previous: FinalizedTaskStep | None = None
 
     @property
@@ -31,9 +32,6 @@ class TaskStep(MagicModel, abstract=True):
         if not self.maybe_previous:
             raise ValueError("No previous step")
         return self.maybe_previous
-
-    def short_id(self) -> str:
-        return self.task_id[:8] + ":" + self.step_id[:8]
 
     def get_context(self) -> dict[str, Any]:
         return self.context
@@ -45,8 +43,9 @@ class TaskStep(MagicModel, abstract=True):
 
 
 class PendingTaskStep(TaskStep):
-    accumulated_permissions: dict[str, Permissions] = Field(default_factory=dict)
-    spawned_task_ids: list[str] = Field(default_factory=list)
+    @property
+    def dependencies(self) -> list[str]:
+        return self.previous.spawned_task_ids
 
     def context_put_instance[T: BaseModel](self, model_cls: type[T], instance: T) -> None:
         self.context.setdefault(_MODEL_CONTEXT_KEY, {})[get_fqn(model_cls)] = instance.model_dump()
@@ -58,23 +57,22 @@ class PendingTaskStep(TaskStep):
             return model_cls.model_validate(data)
         return None
 
+    def add_permission(self, role_key: str, permission: Permission) -> None:
+        permissions = self.role_permissions.setdefault(role_key, Permissions())
+        permissions.add_permission(permission)
+
     def finalize(
         self,
         message: str,
         exception: BaseException | None = None,
         context_updates: dict[str, Any] | None = None,
     ) -> FinalizedTaskStep:
-        context = dict(self.context)
+        dump = self.model_dump()
+        dump.pop(self.get_class_discriminator())
         if context_updates:
-            context.update(context_updates)
+            dump["context"].update(context_updates)
         return FinalizedTaskStep(
-            workflow_name=self.workflow_name,
-            state_name=self.state_name,
-            task_id=self.task_id,
-            step_id=self.step_id,
-            step=self.step,
-            context=context,
-            maybe_previous=self.maybe_previous,
+            **dump,
             message=message,
             exception=format_exc(exception),
         )

@@ -4,7 +4,7 @@ from smagentic import CommonAgent, Runner
 from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.task import InitialTaskStep
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState, UserState
-from tests.helpers import MockProvider, make_transition_response
+from tests.helpers import MockProvider, make_transition_response, runner_in_context
 
 
 @pytest.mark.asyncio
@@ -102,7 +102,6 @@ async def test_pending_action_result():
 
 @pytest.mark.asyncio
 async def test_runner_actions_iterator():
-    """runner.actions() yields all actions including NextAction intermediates."""
     provider = MockProvider(responses=[make_transition_response("done", "out")])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="")
     workflow = StateMachineWorkflow(
@@ -116,7 +115,8 @@ async def test_runner_actions_iterator():
     initial = InitialTaskStep.create(workflow_name=workflow.name, message="go")
     pending_step = workflow.process_initial_step(initial)
 
-    async with Runner().start(workflow) as runner:
+    async with runner_in_context(workflow) as app_ctx:
+        runner = app_ctx.runner
         listener_a = runner.actions(StopAction)
         listener_b = runner.actions()
         listener_c = runner.actions((NextAction, StopAction))
@@ -132,7 +132,7 @@ async def test_runner_actions_iterator():
     assert seen_a[0] == last_action
 
     assert {type(action) for action in seen_b} == {NextAction, StopAction}
-    assert len(seen_b) == 2
+    assert len(seen_b) == 3  # Initial next action, transition, termination
 
     assert {type(action) for action in seen_c} == {NextAction, StopAction}
-    assert len(seen_c) == 2
+    assert len(seen_c) == 3

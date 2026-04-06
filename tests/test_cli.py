@@ -3,6 +3,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from smagentic.messages import PermissionPrompt
+from smagentic.task import _MODEL_CONTEXT_KEY
+
 
 def _make_args(url="http://localhost:8000", **kwargs):
     args = MagicMock()
@@ -150,15 +153,18 @@ def test_handle_run_passes_context():
 
 def test_handle_reply_permission_allow():
     from smagentic.actions import PermissionAction
-    from smagentic.agents.permissions import ExecutePermission
     from smagentic.cli import handle_reply
+    from smagentic.permissions import ExecutePermission
     from smagentic.task import PendingTaskStep
 
     pending = PendingTaskStep(workflow_name="wf", state_name="work", task_id="t1")
     action = PermissionAction(
         task=pending,
-        permission=ExecutePermission(allowed=False),
-        tool_call_id="tc-1",
+        prompt=PermissionPrompt(
+            title="foo",
+            permission=ExecutePermission(allowed=False),
+            tool_call_id="tc-1",
+        ),
         role="worker",
     )
 
@@ -175,27 +181,29 @@ def test_handle_reply_permission_allow():
         payload = json.loads(mock_post.call_args[1]["data"])
         task = payload["task"]
         assert task["state_name"] == "work"
-        # Re-entry state is on the finalized previous step's context under __models__
-        models = task["maybe_previous"]["context"]["__models__"]
-        reentry = models["smagentic.workflows.fsm.agent_state.AgentReentry"]
+        models = task["context"][_MODEL_CONTEXT_KEY]
+        reentry = models["smagentic.agents.agent.PermissionAgentReentry"]
         assert reentry["tool_call_id"] == "tc-1"
         assert reentry["allowed"] is True
-        perms = task["accumulated_permissions"]["worker"]["permissions"]
+        perms = task["role_permissions"]["worker"]["permissions"]
         assert len(perms) == 1
         assert perms[0]["allowed"] is True
 
 
 def test_handle_reply_permission_deny():
     from smagentic.actions import PermissionAction
-    from smagentic.agents.permissions import ExecutePermission
     from smagentic.cli import handle_reply
+    from smagentic.permissions import ExecutePermission
     from smagentic.task import PendingTaskStep
 
     pending = PendingTaskStep(workflow_name="wf", state_name="work", task_id="t1")
     action = PermissionAction(
         task=pending,
-        permission=ExecutePermission(allowed=False),
-        tool_call_id="tc-2",
+        prompt=PermissionPrompt(
+            title="foo",
+            permission=ExecutePermission(allowed=False),
+            tool_call_id="tc-2",
+        ),
         role="worker",
     )
 
@@ -210,8 +218,8 @@ def test_handle_reply_permission_deny():
     ):
         handle_reply(_make_args(task_id="t1", message="no", transition=None))
         payload = json.loads(mock_post.call_args[1]["data"])
-        models = payload["task"]["maybe_previous"]["context"]["__models__"]
-        reentry = models["smagentic.workflows.fsm.agent_state.AgentReentry"]
+        models = payload["task"]["context"][_MODEL_CONTEXT_KEY]
+        reentry = models["smagentic.agents.agent.PermissionAgentReentry"]
         assert reentry["tool_call_id"] == "tc-2"
         assert reentry["allowed"] is False
 

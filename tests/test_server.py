@@ -1,4 +1,5 @@
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ DEFAULT_CONF = (
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path) -> Iterable[TestClient]:
     with TestClient(_make_app(tmp_path)) as client:
         yield client
 

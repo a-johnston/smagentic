@@ -2,13 +2,14 @@
 import asyncio
 import inspect
 import json
+import logging
 from collections.abc import Sequence
 from typing import Any, Self
 
 from pydantic import model_validator
 
 from smagentic.agents.acp.transport import AcpTransport
-from smagentic.agents.agent import Agent
+from smagentic.agents.agent import Agent, AgentReentry, PermissionAgentReentry
 from smagentic.agents.session import Session
 from smagentic.messages import (
     AssistantMessage,
@@ -22,7 +23,7 @@ from smagentic.messages import (
 )
 from smagentic.tool import Tool
 
-log = __import__("logging").getLogger(__name__)
+log = logging.getLogger(__name__)
 
 
 def _format_messages(messages: Sequence[Message], prefix: str = "") -> str:
@@ -91,8 +92,9 @@ class AcpAgent(Agent):
             raise ValueError("AcpAgent requires a non-empty 'name'")
         return self
 
-    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
-        self.transport.resolve_permission(tool_call_id, allowed)
+    def apply_agent_reentry(self, agent_reentry: AgentReentry) -> None:
+        if isinstance(agent_reentry, PermissionAgentReentry):
+            self.transport.resolve_permission(agent_reentry.tool_call_id, agent_reentry.allowed)
 
     async def close(self) -> None:
         await self.transport.close()

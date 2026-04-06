@@ -1,5 +1,5 @@
-from smagentic.agents.permissions import Permissions
 from smagentic.agents.session import Session
+from smagentic.permissions import Permissions
 
 
 def test_session_defaults():

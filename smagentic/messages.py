@@ -2,8 +2,8 @@ from typing import Annotated, Any
 
 from pydantic import Field, PlainSerializer
 
-from smagentic.agents.permissions import Permission
 from smagentic.magic import MagicModel
+from smagentic.permissions import Permission
 from smagentic.util import to_json_str
 
 

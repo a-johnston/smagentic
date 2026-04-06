@@ -4,11 +4,13 @@ import sys
 from pathlib import Path
 
 import niquests
+import uvicorn
 from rich import print_json
 from rich.console import Console
 from rich.table import Table
 
 from smagentic.actions import Action, PendingAction, PermissionAction
+from smagentic.agents.agent import PermissionAgentReentry
 from smagentic.server.app import create_app
 from smagentic.server.routes import SubmitTaskArgs
 from smagentic.task import InitialTaskStep, PendingTaskStep
@@ -64,8 +66,8 @@ def _parse_kv(value: str) -> tuple[str, str]:
     return (k, v)
 
 
-def _submit_task(url: str, task: PendingTaskStep) -> None:
-    submit = SubmitTaskArgs(task=task, overwrite=False)
+def _submit_task(url: str, task: PendingTaskStep, overwrite: bool = False) -> None:
+    submit = SubmitTaskArgs(task=task, overwrite=overwrite)
     resp = niquests.post(
         f"{url}/tasks",
         data=submit.model_dump_json(),
@@ -112,41 +114,25 @@ def _handle_pending_reply(action: PendingAction, args) -> None:
 
 
 def _handle_permission_reply(action: PermissionAction, args) -> None:
-    perm = action.permission
-    kind = getattr(perm, "kind", type(perm).__name__)
+    perm = action.prompt.permission
 
     if args.message is not None:
         allowed = args.message.lower() in ("y", "yes", "allow", "true", "1")
     else:
-        console.print(f"\n[bold]Permission request:[/bold] {kind}")
-        console.print(f"  tool_call_id: {action.tool_call_id}")
+        console.print("\n[bold]Permission request:[/bold]")
+        console.print(f"  {action.prompt.title}")
+        console.print(f"  permission: {perm}")
+        console.print(f"  tool_call_id: {action.prompt.tool_call_id}")
         console.print(f"  role: {action.role}")
         choice = input("Allow? [y/N]: ").strip()
         allowed = choice.lower() in ("y", "yes")
 
-    from smagentic.workflows.fsm.agent_state import AgentReentry
-
-    # Build the re-entry task with permission decision stashed in context
-    existing_reentry = action.task.context_get_instance(AgentReentry) or AgentReentry()
-    existing_reentry.tool_call_id = action.tool_call_id
-    existing_reentry.allowed = allowed
-    action.task.context_put_instance(AgentReentry, existing_reentry)
-    finalized = action.task.finalize(message="")
-    next_step = finalized.next_task(action.task.state_name)
-
-    # Carry forward accumulated permissions with the user's decision applied
-    from smagentic.agents.permissions import Permissions
+    reentry = PermissionAgentReentry(tool_call_id=action.prompt.tool_call_id, allowed=allowed)
+    action.task.context_put_instance(PermissionAgentReentry, reentry)
 
     perm.allowed = allowed
-    acc = dict(action.task.accumulated_permissions)
-    existing_perms = acc.get(action.role)
-    if existing_perms is None:
-        existing_perms = Permissions()
-        acc[action.role] = existing_perms
-    existing_perms.add_permission(perm)
-    next_step.accumulated_permissions = acc
-
-    _submit_task(args.url, next_step)
+    action.task.add_permission(action.role, perm)
+    _submit_task(args.url, action.task, overwrite=True)
 
 
 def handle_reply(args) -> None:
@@ -183,7 +169,6 @@ def handle_run(args) -> None:
 
 
 def handle_host(args) -> None:
-    import uvicorn
 
     app = create_app(args.configs, db_path=args.db_path)
     uvicorn.run(app, host=args.host, port=args.port)

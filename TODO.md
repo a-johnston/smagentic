@@ -1,0 +1,20 @@
+- McpToolbox lifecycle management
+  - `connect()` is lazy but `close()` requires explicit calling. There's no integration with the Runner's shutdown, so MCP connections would leak in a real deployment. Toolboxes probably need a lifecycle hook.
+  - USER: Good point. Close is likely called when the instance gets collected but an explicit lifecycle hook/contextmanager approach would be better.
+- Store is optional in practice
+  - The Runner defaults to `MemoryTaskStore` and the store is only used for spawn resolution. The existing `_collect_results` doesn't call `store.update()` — only the Worker does. If someone uses the Runner without spawning, the store stays empty. This is fine for now but will need thought if the store becomes the source of truth for task history.
+  - USER: Previously we moved updating the primary store out of runner (now at `app._collect_results`) but it might be worth rethinking that. At the very least it would be cleaner to access the primary store to query if a task is unblocked rather than maintain a duplicate store. This is also more correct in the case of like a blocking workflow finishing -> server shuts down -> server restarts and populates pending entries -> in-memory store never sees the finalized sub task. Maybe `AppState` can be a contextvar and the runner/workers access workflows, store, etc off of that?
+- The spawn tool is only available in AgentState.
+  - `MethodState` can't spawn sub-workflows. Not a bug, but worth noting if you ever want non-agent states to fan out.
+  - USER: Definitely would be good to expose that. I think a spawn helper can exist on the RunnerContext, which also avoids needing to pass the list through AgentState's variant of the interface.
+- No timeout or cancellation for spawned sub-workflows
+  - A stuck child blocks the parent forever. The blocked re-queue mechanism is simple (re-check on every `StopAction`) — fine for now but won't scale to many blocked tasks.
+  - USER: I agree the re-queue mechanism should be improved, although it isn't a high priority change. For the stuck/blocked workflow, we currently allow the user to submit their own finalized step for the workflow, but there's no cancel mechanism for a step in flight. This would vary by implementation but could be good to add to the api. I think this is good to track but not high prio. 
+- SqliteTaskStore doesn't have parent/child linkage yet
+  - `resolve_spawns` uses the default `get()`-based implementation. A `parent_task_id` column would be needed for efficient queries at scale.
+- No error propagation from child to parent
+  - If a spawned sub-workflow errors (`StopAction` with exception), the parent still gets unblocked and sees the results — but there's no built-in policy for "fail parent if any child fails."
+  - USER: We can add an optional argument to `spawn_workflow` to indicate if errors should be passed along or fail the parent run.
+- CommonAgent tool execution
+  - Runs sync tools via `asyncio.to_thread()` which is correct, but the `spawn_workflow` tool mutates shared state (`task.spawned_task_ids`, the `spawned_steps` list) from a thread pool thread. This is safe today because only one spawn tool call runs per agent turn, but if an agent called spawn multiple times in a single `TaskGroup`, there'd be a race. Worth a note or a lock if parallel tool execution becomes common.
+  - USER: Yeah, it makes sense why sync tasks get spun off to a thread given the rest of the code but it does lead to some tricky states. We could just make `spawn_workflow` and async tool (which would also work well with contextvar access to the runner as it could queue immediately).

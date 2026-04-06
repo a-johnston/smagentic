@@ -1,32 +1,26 @@
+import logging
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, ClassVar
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from smagentic.actions import Action, PermissionAction
-from smagentic.agents.agent import Agent
-from smagentic.agents.permissions import PathPermission, Permissions
+from smagentic.agents.agent import Agent, AgentReentry
 from smagentic.agents.session import Session
-from smagentic.context import FileAccess, get_runner_context
+from smagentic.context import FileAccess, require_app_context, try_get_app_context
 from smagentic.messages import Message, PermissionPrompt, UserMessage
-from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep
-from smagentic.tool import Tool, ToolKind
+from smagentic.permissions import PathPermission, Permissions
+from smagentic.task import FinalizedTaskStep, PendingTaskStep
+from smagentic.tool import Tool, ToolKind, tool
 from smagentic.workflows.fsm.states import State
-from smagentic.workflows.workflow import ScratchDir, Workflow
+from smagentic.workflows.workflow import ScratchDir
 
+log = logging.getLogger(__name__)
 
-class SessionCache(BaseModel):
-    """Maps role names to ACP session IDs for reuse across state entries."""
-
-    sessions: dict[str, str] = Field(default_factory=dict)
-
-
-class AgentReentry(BaseModel):
-    """Stashed in task context for permission continuity across re-entries."""
-
-    tool_call_id: str | None = None
-    allowed: bool | None = None
+_READ_KINDS = [ToolKind.Read, ToolKind.Search]
+_WRITE_KINDS = [ToolKind.Read, ToolKind.Search, ToolKind.Edit, ToolKind.Delete, ToolKind.Move]
+_SESSION_CACHE: dict[str, dict[str, str]] = {}
 
 
 @dataclass
@@ -69,9 +63,7 @@ def make_transition_tool(available_states: list[str]) -> Tool:
 
 
 def make_spawn_tool(
-    workflows: dict[str, Workflow],
     task: PendingTaskStep,
-    spawned_steps: list[PendingTaskStep],
 ) -> Tool:
     """Create a tool that spawns sub-workflow runs.
 
@@ -79,10 +71,13 @@ def make_spawn_tool(
     prepared PendingTaskStep objects for the Runner to queue later. The spawned
     task IDs are also recorded on the parent task step.
     """
-    available = sorted(workflows.keys())
 
-    @Tool.from_function
-    def spawn_workflow(workflow_name: str, message: str) -> str:
+    @tool
+    async def spawn_workflow(
+        workflow_name: str,
+        message: str,
+        context: dict[str, Any] | None = None,
+    ) -> str:
         """Spawn a sub-workflow run. The sub-workflow will execute in parallel and its results
         will be available to the next step in the current workflow. Call this multiple times
         to spawn multiple sub-workflows before transitioning.
@@ -90,25 +85,21 @@ def make_spawn_tool(
         Args:
             workflow_name: Name of the workflow to spawn.
             message: Input message to pass to the sub-workflow.
+            context: Optional context dict to pass to workflow
         """
-        if workflow_name not in workflows:
-            raise ValueError(f"Unknown workflow '{workflow_name}', available: {available}")
-        workflow = workflows[workflow_name]
-        initial = InitialTaskStep.create(
-            workflow_name=workflow_name,
-            message=message,
-            context=dict(task.context),
-        )
-        pending = workflow.process_initial_step(initial)
-        spawned_steps.append(pending)
-        task.spawned_task_ids.append(pending.task_id)
-        return f"Spawned workflow '{workflow_name}' (task {pending.task_id[:8]})"
+        ctx = require_app_context()
+        if workflow := ctx.workflows.get(workflow_name):
+            task_id = await ctx.runner.submit_new(
+                workflow=workflow,
+                message=message,
+                context=context,
+            )
+            task.spawned_task_ids.append(task_id)
+            return f"Spawned workflow '{workflow_name}' (task {task_id})"
+        available = sorted(ctx.workflows.keys())
+        raise ValueError(f"Unknown workflow '{workflow_name}', available: {available}")
 
     return spawn_workflow
-
-
-_READ_KINDS = [ToolKind.Read, ToolKind.Search]
-_WRITE_KINDS = [ToolKind.Read, ToolKind.Search, ToolKind.Edit, ToolKind.Delete, ToolKind.Move]
 
 
 def _scratch_permissions(task: PendingTaskStep, file_access: FileAccess) -> list[PathPermission]:
@@ -140,34 +131,30 @@ class AgentState(State):
     async def execute(
         self,
         task: PendingTaskStep,
-        *,
-        spawned_steps: list[PendingTaskStep] | None = None,
     ) -> PendingTaskStep | FinalizedTaskStep | Action:
         transition_tool = make_transition_tool(self.transitions)
         role = self.role or self.agent.role or task.state_name
 
-        # Resolve pending permission if re-entering after a prompt
-        reentry = task.context_pop_instance(AgentReentry)
-        if reentry and reentry.tool_call_id is not None and reentry.allowed is not None:
-            self.agent.resolve_permission(reentry.tool_call_id, reentry.allowed)
+        # NB: Currently, only one instance of each type is stored by these helpers, but this uses
+        # while with pop rather than if in case it's made into a stack later.
+        while reentry := task.context_pop_instance(AgentReentry):
+            self.agent.apply_agent_reentry(reentry)
 
-        # Restore or create session, keyed by role
-        cache = task.context_get_instance(SessionCache) or SessionCache()
-        session_id = cache.sessions.get(role)
+        task_session_cache = _SESSION_CACHE.setdefault(task.task_id, {})
+        session_id = task_session_cache.get(role)
         session = Session(session_id=session_id) if session_id else self.agent.create_session()
 
         # Build permission stack: scratch dir defaults, then base, then accumulated
         scratch_perms = _scratch_permissions(task, self.file_access)
         base = self.permissions.permissions
-        accumulated = task.accumulated_permissions.get(role, Permissions()).permissions
+        accumulated = task.role_permissions.get(role, Permissions()).permissions
         session.permissions = Permissions(permissions=scratch_perms + base + accumulated)
 
         messages: list[Message] = [UserMessage(message=task.previous.message)]
 
         extra_tools: list[Tool] = [transition_tool]
-        runner_ctx = get_runner_context()
-        if runner_ctx and runner_ctx.workflows and spawned_steps is not None:
-            extra_tools.append(make_spawn_tool(runner_ctx.workflows, task, spawned_steps))
+        if try_get_app_context() is not None:
+            extra_tools.append(make_spawn_tool(task))
 
         hints = 0
 
@@ -178,23 +165,16 @@ class AgentState(State):
                 session=session,
             )
 
-            # Update session cache now that session_id is known
-            if session.session_id and cache.sessions.get(role) != session.session_id:
-                cache.sessions[role] = session.session_id
-                task.context_put_instance(SessionCache, cache)
+            if session.session_id and role not in task_session_cache:
+                task_session_cache[role] = session.session_id
 
-            # Check for permission prompt in response content
-            prompts = response.get_content(PermissionPrompt)
-            if prompts:
-                prompt = prompts[0]
-                finalized = task.finalize(message="")
-                pending = finalized.next_task(task.state_name)
-                # Carry forward accumulated permissions
-                pending.accumulated_permissions = task.accumulated_permissions
+            if prompts := response.get_content(PermissionPrompt):
+                if len(prompts) > 1:
+                    msg = "Expected at most one permission prompt: only processing first prompt"
+                    log.warning(msg)
                 return PermissionAction(
-                    task=pending,
-                    permission=prompt.permission,
-                    tool_call_id=prompt.tool_call_id,
+                    task=task,
+                    prompt=prompts[0],
                     role=role,
                 )
 

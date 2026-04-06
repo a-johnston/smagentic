@@ -1,4 +1,4 @@
-from smagentic.agents.permissions import (
+from smagentic.permissions import (
     EditPermission,
     ExecutePermission,
     KindPermission,

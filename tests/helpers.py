@@ -1,8 +1,15 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from pydantic import Field, PrivateAttr, ValidationError
 
+from smagentic.context import AppContext
 from smagentic.magic import MagicModel
 from smagentic.messages import AssistantMessage, TextContent, ToolCall
 from smagentic.providers import Provider
+from smagentic.runner import Runner
+from smagentic.store import TaskStore
+from smagentic.workflows import Workflow
 
 
 def unpack_validation_error(exc: ValidationError) -> Exception:
@@ -37,3 +44,14 @@ def assert_magic_roundtrip[T: MagicModel](cls: type[T], instance: T) -> None:
     dump = instance.model_dump()
     new_instance = cls.model_validate(dump)
     assert instance == new_instance
+
+
+@asynccontextmanager
+async def runner_in_context(
+    *workflows: Workflow,
+    runner: Runner | None = None,
+    store: TaskStore | None = None,
+) -> AsyncIterator[AppContext]:
+    app_ctx = AppContext.create(*workflows, runner=runner, store=store)
+    async with app_ctx.runner.start(app_ctx):
+        yield app_ctx

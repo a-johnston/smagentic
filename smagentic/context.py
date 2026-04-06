@@ -1,10 +1,15 @@
+from collections.abc import Generator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 if TYPE_CHECKING:
+    from smagentic.runner import Runner
+    from smagentic.store.store import TaskStore
+    from smagentic.toolbox import Toolbox
     from smagentic.workflows.workflow import Workflow
 
 
@@ -45,24 +50,63 @@ def use_task_context(ctx: TaskContext | None) -> Token[TaskContext | None]:
 
 
 @dataclass
-class RunnerContext:
-    """Context set by the Runner for the duration of a task step's execution."""
+class AppContext:
+    """Application-wide context accessible via contextvar.
 
+    Holds the shared state that components (runner, workers, states) need:
+    workflows, store, and toolboxes.
+    """
+
+    store: TaskStore
+    runner: Runner
     workflows: dict[str, Workflow] = field(default_factory=dict)
+    toolboxes: dict[str, Toolbox] = field(default_factory=dict)
+
+    def with_workflow(self, workflow: Workflow) -> Self:
+        if workflow.name in self.workflows:
+            raise KeyError(f"Workflow name {workflow.name} already registered")
+        self.workflows[workflow.name] = workflow
+        return self
+
+    @classmethod
+    def create(
+        cls,
+        *workflows: Workflow,
+        runner: Runner | None = None,
+        store: TaskStore | None = None,
+    ) -> Self:
+        """Helper to create an AppContext instance. By default, uses MemoryTaskStore and Runner."""
+        # XXX: I don't think this should live here but it's helpful in a few places, especially test
+        # code, to easily create an all in-memory context and runner.
+        from smagentic.runner import Runner
+        from smagentic.store import MemoryTaskStore
+
+        return cls(
+            runner=runner or Runner(),
+            store=store or MemoryTaskStore(),
+            workflows={wf.name: wf for wf in workflows},
+        )
 
 
-_runner_context: ContextVar[RunnerContext | None] = ContextVar(
-    "_smagentic_runner_context", default=None
-)
+_app_context: AppContext | None = None
 
 
-def get_runner_context() -> RunnerContext | None:
-    return _runner_context.get()
+def try_get_app_context() -> AppContext | None:
+    return _app_context
 
 
-def use_runner_context(ctx: RunnerContext | None) -> Token[RunnerContext | None]:
-    return _runner_context.set(ctx)
+def require_app_context() -> AppContext:
+    if _app_context:
+        return _app_context
+    raise RuntimeError("No active AppContext")
 
 
-def reset_runner_context(token: Token[RunnerContext | None]) -> None:
-    _runner_context.reset(token)
+@contextmanager
+def use_app_context(ctx: AppContext) -> Generator[AppContext]:
+    if not isinstance(ctx, AppContext):
+        raise ValueError(ctx)
+    global _app_context
+    prev = _app_context
+    _app_context = ctx
+    yield ctx
+    _app_context = prev

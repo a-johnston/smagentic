@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 
-from smagentic.agents.permissions import Permissions
+from smagentic.permissions import Permissions
 
 
 @dataclass
