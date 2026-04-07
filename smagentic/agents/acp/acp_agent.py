@@ -7,12 +7,11 @@ from pydantic import model_validator
 
 from smagentic.agents.acp.tool_server import ToolCallCapture
 from smagentic.agents.acp.transport import AcpTransport
-from smagentic.agents.agent import Agent, AgentReentry, PermissionAgentReentry
+from smagentic.agents.agent import Agent
 from smagentic.agents.session import Session
 from smagentic.messages import (
     AssistantMessage,
     Message,
-    PermissionPrompt,
     TextContent,
     ToolCall,
     ToolMessage,
@@ -67,10 +66,6 @@ class AcpAgent(Agent):
             raise ValueError("AcpAgent requires a non-empty 'name'")
         return self
 
-    def apply_agent_reentry(self, agent_reentry: AgentReentry) -> None:
-        if isinstance(agent_reentry, PermissionAgentReentry):
-            self.transport.resolve_permission(agent_reentry.tool_call_id, agent_reentry.allowed)
-
     async def close(self) -> None:
         await self.transport.close()
 
@@ -93,11 +88,6 @@ class AcpAgent(Agent):
         except Exception as exc:
             log.exception("ACP transport run failed")
             return AssistantMessage(content=[TextContent(text=f"ACP error: {exc}")]), []
-
-        if isinstance(run_result, PermissionPrompt):
-            return AssistantMessage(content=[run_result]), []
-        if not isinstance(run_result, str):
-            raise RuntimeError(f"Unexpected transport result type: {type(run_result)}")
 
         response = AssistantMessage(content=[TextContent(text=run_result)])
         messages.append(response)

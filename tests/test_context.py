@@ -1,13 +1,15 @@
-from pathlib import Path
-
 import pytest
 
 from smagentic.context import (
-    FileAccess,
     TaskContext,
     get_task_context,
     use_task_context,
 )
+from smagentic.task import InitialTaskStep
+
+
+def _make_task():
+    return InitialTaskStep.create("test", "msg").next_task("state")
 
 
 def test_get_task_context_raises_outside_task():
@@ -18,34 +20,23 @@ def test_get_task_context_raises_outside_task():
         get_task_context()
 
 
-def test_get_task_context_returns_context(tmp_path: Path):
-    ctx = TaskContext(task_id="test", scratch_dir=tmp_path, file_access=FileAccess.NONE)
-    with use_task_context(ctx):
-        assert get_task_context() == ctx
+def test_get_task_context_returns_context():
+    task = _make_task()
+    ctx = TaskContext(task=task, role="worker")
+    use_task_context(ctx)
+    try:
+        assert get_task_context() is ctx
+    finally:
+        use_task_context(None)
 
 
-def test_get_scratch_dir(tmp_path: Path):
-    ctx = TaskContext(task_id="test", scratch_dir=tmp_path, file_access=FileAccess.NONE)
-    with use_task_context(ctx):
-        assert get_task_context().scratch_dir == tmp_path
-
-
-def test_none_access(tmp_path: Path):
-    ctx = TaskContext(task_id="test", scratch_dir=tmp_path, file_access=FileAccess.NONE)
-    with use_task_context(ctx):
-        assert not get_task_context().can_read()
-        assert not get_task_context().can_write()
-
-
-def test_read_access(tmp_path: Path):
-    ctx = TaskContext(task_id="test", scratch_dir=tmp_path, file_access=FileAccess.READ)
-    with use_task_context(ctx):
-        assert get_task_context().can_read()
-        assert not get_task_context().can_write()
-
-
-def test_read_write_access(tmp_path: Path):
-    ctx = TaskContext(task_id="test", scratch_dir=tmp_path, file_access=FileAccess.READ_WRITE)
-    with use_task_context(ctx):
-        assert get_task_context().can_read()
-        assert get_task_context().can_write()
+def test_task_context_fields():
+    task = _make_task()
+    ctx = TaskContext(task=task, role="agent")
+    use_task_context(ctx)
+    try:
+        retrieved = get_task_context()
+        assert retrieved.task is task
+        assert retrieved.role == "agent"
+    finally:
+        use_task_context(None)

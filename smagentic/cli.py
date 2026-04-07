@@ -9,8 +9,7 @@ from rich import print_json
 from rich.console import Console
 from rich.table import Table
 
-from smagentic.actions import Action, PendingAction, PermissionAction
-from smagentic.agents.agent import PermissionAgentReentry
+from smagentic.actions import Action, PendingAction
 from smagentic.server.app import create_app
 from smagentic.server.routes import SubmitTaskArgs
 from smagentic.task import InitialTaskStep, PendingTaskStep
@@ -113,28 +112,6 @@ def _handle_pending_reply(action: PendingAction, args) -> None:
     _submit_task(args.url, finalized.next_task(transition))
 
 
-def _handle_permission_reply(action: PermissionAction, args) -> None:
-    perm = action.prompt.permission
-
-    if args.message is not None:
-        allowed = args.message.lower() in ("y", "yes", "allow", "true", "1")
-    else:
-        console.print("\n[bold]Permission request:[/bold]")
-        console.print(f"  {action.prompt.title}")
-        console.print(f"  permission: {perm}")
-        console.print(f"  tool_call_id: {action.prompt.tool_call_id}")
-        console.print(f"  role: {action.role}")
-        choice = input("Allow? [y/N]: ").strip()
-        allowed = choice.lower() in ("y", "yes")
-
-    reentry = PermissionAgentReentry(tool_call_id=action.prompt.tool_call_id, allowed=allowed)
-    action.task.context_put_instance(PermissionAgentReentry, reentry)
-
-    perm.allowed = allowed
-    action.task.add_permission(action.role, perm)
-    _submit_task(args.url, action.task, overwrite=True)
-
-
 def handle_reply(args) -> None:
     resp = niquests.get(f"{args.url}/tasks/{args.task_id}")
     resp.raise_for_status()
@@ -142,13 +119,43 @@ def handle_reply(args) -> None:
 
     if isinstance(action, PendingAction):
         _handle_pending_reply(action, args)
-    elif isinstance(action, PermissionAction):
-        _handle_permission_reply(action, args)
     else:
         err_console.print(
             f"[red]Task {args.task_id!r} is not actionable (got {type(action).__name__})[/red]"
         )
         sys.exit(1)
+
+
+def handle_permissions(args) -> None:
+    resp = niquests.get(f"{args.url}/permissions")
+    resp.raise_for_status()
+    prompts = resp.json()
+    if not prompts:
+        console.print("[dim]No pending permissions.[/dim]")
+        return
+    table = Table("Tool Call ID", "Title", "Permission", "Role", "Task ID")
+    for p in prompts:
+        table.add_row(
+            p["tool_call_id"],
+            p["title"],
+            str(p["permission"]),
+            p["role"],
+            p["task_id"],
+        )
+    console.print(table)
+
+
+def handle_permit(args) -> None:
+    allowed = args.decision.lower() in ("y", "yes", "allow", "true", "1")
+    persist = args.persist
+    resp = niquests.post(
+        f"{args.url}/permissions/{args.tool_call_id}",
+        json={"allowed": allowed, "persist": persist},
+    )
+    resp.raise_for_status()
+    decision = "Allowed" if allowed else "Denied"
+    suffix = " (persisted)" if persist else ""
+    console.print(f"{decision}{suffix}: {args.tool_call_id}")
 
 
 def handle_run(args) -> None:
@@ -221,6 +228,17 @@ def main() -> None:
     )
     reply_p.add_argument("--transition", default=None, help="Next state to transition to")
     reply_p.set_defaults(func=handle_reply)
+
+    permissions_p = subparsers.add_parser("permissions", help="List pending permission requests")
+    permissions_p.set_defaults(func=handle_permissions)
+
+    permit_p = subparsers.add_parser("permit", help="Resolve a pending permission request")
+    permit_p.add_argument("tool_call_id", help="Tool call ID to resolve")
+    permit_p.add_argument("decision", help="allow/deny (y/yes/allow/true/1 = allow)")
+    permit_p.add_argument(
+        "--persist", action="store_true", default=False, help="Persist decision for future matches"
+    )
+    permit_p.set_defaults(func=handle_permit)
 
     args = parser.parse_args()
     args.func(args)

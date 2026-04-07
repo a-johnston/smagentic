@@ -1,10 +1,15 @@
+import asyncio
 from abc import abstractmethod
 from fnmatch import fnmatch
+from typing import TYPE_CHECKING, Any
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from smagentic.magic import MagicModel
 from smagentic.tool import ToolKind
+
+if TYPE_CHECKING:
+    from smagentic.task import PendingTaskStep
 
 
 class Permission(MagicModel, abstract=True):
@@ -110,3 +115,76 @@ class Permissions(MagicModel):
 
     def add_permission(self, permission: Permission) -> None:
         self.permissions.append(permission)
+
+
+class PermissionResponse(BaseModel):
+    """Response to a permission request."""
+
+    permission: Permission
+    allowed: bool
+    persist: bool
+
+
+class PermissionPrompt(BaseModel):
+    """A pending permission request.
+
+    Created by request_permission() and stored in AppContext.pending_permissions.
+    The future field is non-serialized — it only exists in-process for the current run.
+    """
+
+    tool_call_id: str
+    title: str
+    permission: Permission
+    role: str
+    task: PendingTaskStep
+    future: asyncio.Future[PermissionResponse] | None = Field(default=None, exclude=True)
+
+    model_config: dict[str, Any] = {"arbitrary_types_allowed": True}
+
+
+def _ensure_prompt_model_built() -> None:
+    """Rebuild PermissionPrompt if forward refs haven't been resolved yet."""
+    if not PermissionPrompt.__pydantic_complete__:
+        from smagentic.task import PendingTaskStep  # noqa: F811
+
+        PermissionPrompt.model_rebuild(_types_namespace={"PendingTaskStep": PendingTaskStep})
+
+
+async def request_permission(permission: Permission, title: str = "") -> bool:
+    """Request permission for a tool operation.
+
+    Checks the task's accumulated permissions first. If no policy matches,
+    creates a PermissionPrompt with a future and registers it in AppContext
+    for external resolution (API endpoint, CLI, etc).
+
+    Returns True if allowed, False if denied.
+    """
+    from smagentic.context import get_task_context, require_app_context
+    from smagentic.util import uuid_str
+
+    _ensure_prompt_model_built()
+    task_ctx = get_task_context()
+    policy = task_ctx.task.role_permissions.get(task_ctx.role, Permissions()).test(permission)
+    if policy is not None:
+        permission.allowed = policy
+        return policy
+
+    app_ctx = require_app_context()
+    future: asyncio.Future[PermissionResponse] = asyncio.get_running_loop().create_future()
+    prompt = PermissionPrompt(
+        tool_call_id=uuid_str(),
+        title=title,
+        permission=permission,
+        role=task_ctx.role,
+        task=task_ctx.task,
+        future=future,
+    )
+    app_ctx.pending_permissions[prompt.tool_call_id] = prompt
+    try:
+        response = await future
+    finally:
+        app_ctx.pending_permissions.pop(prompt.tool_call_id, None)
+    response.permission.allowed = response.allowed
+    if response.persist:
+        task_ctx.task.add_permission(task_ctx.role, response.permission)
+    return response.allowed

@@ -3,12 +3,13 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
 if TYPE_CHECKING:
+    from smagentic.permissions import PermissionPrompt
     from smagentic.runner import Runner
     from smagentic.store.store import TaskStore
+    from smagentic.task import PendingTaskStep
     from smagentic.toolbox import Toolbox
     from smagentic.workflows.workflow import Workflow
 
@@ -21,17 +22,10 @@ class FileAccess(StrEnum):
 
 @dataclass(frozen=True)
 class TaskContext:
-    """Execution context for one agent turn within a running task."""
+    """Execution context for the current task step, set by the workflow before entering the agent loop."""
 
-    task_id: str
-    scratch_dir: Path
-    file_access: FileAccess
-
-    def can_read(self) -> bool:
-        return self.file_access != FileAccess.NONE
-
-    def can_write(self) -> bool:
-        return self.file_access == FileAccess.READ_WRITE
+    task: PendingTaskStep
+    role: str
 
 
 _task_context: ContextVar[TaskContext | None] = ContextVar("_smagentic_task_context", default=None)
@@ -44,9 +38,18 @@ def get_task_context() -> TaskContext:
     return ctx
 
 
+def try_get_task_context() -> TaskContext | None:
+    return _task_context.get()
+
+
 def use_task_context(ctx: TaskContext | None) -> Token[TaskContext | None]:
-    """Set the task context. Returns a token for token-based reset. Internal use only."""
+    """Set the task context. Returns a token for token-based reset."""
     return _task_context.set(ctx)
+
+
+def reset_task_context(token: Token[TaskContext | None]) -> None:
+    """Reset the task context to the state captured by the token."""
+    _task_context.reset(token)
 
 
 @dataclass
@@ -61,6 +64,7 @@ class AppContext:
     runner: Runner
     workflows: dict[str, Workflow] = field(default_factory=dict)
     toolboxes: dict[str, Toolbox] = field(default_factory=dict)
+    pending_permissions: dict[str, PermissionPrompt] = field(default_factory=dict)
 
     def with_workflow(self, workflow: Workflow) -> Self:
         if workflow.name in self.workflows:

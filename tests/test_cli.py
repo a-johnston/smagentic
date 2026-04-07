@@ -3,9 +3,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from smagentic.messages import PermissionPrompt
-from smagentic.task import _MODEL_CONTEXT_KEY
-
 
 def _make_args(url="http://localhost:8000", **kwargs):
     args = MagicMock()
@@ -151,77 +148,43 @@ def test_handle_run_passes_context():
         assert payload["task"]["context"] == {"key": "val"}
 
 
-def test_handle_reply_permission_allow():
-    from smagentic.actions import PermissionAction
-    from smagentic.cli import handle_reply
-    from smagentic.permissions import ExecutePermission
-    from smagentic.task import PendingTaskStep
+def test_handle_permissions_calls_correct_endpoint():
+    from smagentic.cli import handle_permissions
 
-    pending = PendingTaskStep(workflow_name="wf", state_name="work", task_id="t1")
-    action = PermissionAction(
-        task=pending,
-        prompt=PermissionPrompt(
-            title="foo",
-            permission=ExecutePermission(allowed=False),
-            tool_call_id="tc-1",
-        ),
-        role="worker",
-    )
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = []
 
-    get_resp = MagicMock()
-    get_resp.json.return_value = action.model_dump()
-    post_resp = MagicMock()
-    post_resp.json.return_value = {"task_id": "t1"}
-
-    with (
-        patch("niquests.get", return_value=get_resp),
-        patch("niquests.post", return_value=post_resp) as mock_post,
-    ):
-        handle_reply(_make_args(task_id="t1", message="yes", transition=None))
-        payload = json.loads(mock_post.call_args[1]["data"])
-        task = payload["task"]
-        assert task["state_name"] == "work"
-        models = task["context"][_MODEL_CONTEXT_KEY]
-        reentry = models["smagentic.agents.agent.PermissionAgentReentry"]
-        assert reentry["tool_call_id"] == "tc-1"
-        assert reentry["allowed"] is True
-        perms = task["role_permissions"]["worker"]["permissions"]
-        assert len(perms) == 1
-        assert perms[0]["allowed"] is True
+    with patch("niquests.get", return_value=mock_resp) as mock_get:
+        handle_permissions(_make_args())
+        mock_get.assert_called_once_with("http://localhost:8000/permissions")
+        mock_resp.raise_for_status.assert_called_once()
 
 
-def test_handle_reply_permission_deny():
-    from smagentic.actions import PermissionAction
-    from smagentic.cli import handle_reply
-    from smagentic.permissions import ExecutePermission
-    from smagentic.task import PendingTaskStep
+def test_handle_permit_posts_allow():
+    from smagentic.cli import handle_permit
 
-    pending = PendingTaskStep(workflow_name="wf", state_name="work", task_id="t1")
-    action = PermissionAction(
-        task=pending,
-        prompt=PermissionPrompt(
-            title="foo",
-            permission=ExecutePermission(allowed=False),
-            tool_call_id="tc-2",
-        ),
-        role="worker",
-    )
+    mock_resp = MagicMock()
 
-    get_resp = MagicMock()
-    get_resp.json.return_value = action.model_dump()
-    post_resp = MagicMock()
-    post_resp.json.return_value = {"task_id": "t1"}
+    with patch("niquests.post", return_value=mock_resp) as mock_post:
+        handle_permit(_make_args(tool_call_id="tc-1", decision="yes", persist=False))
+        mock_post.assert_called_once_with(
+            "http://localhost:8000/permissions/tc-1",
+            json={"allowed": True, "persist": False},
+        )
+        mock_resp.raise_for_status.assert_called_once()
 
-    with (
-        patch("niquests.get", return_value=get_resp),
-        patch("niquests.post", return_value=post_resp) as mock_post,
-    ):
-        handle_reply(_make_args(task_id="t1", message="no", transition=None))
-        payload = json.loads(mock_post.call_args[1]["data"])
-        models = payload["task"]["context"][_MODEL_CONTEXT_KEY]
-        reentry = models["smagentic.agents.agent.PermissionAgentReentry"]
-        assert reentry["tool_call_id"] == "tc-2"
-        assert reentry["allowed"] is False
+
+def test_handle_permit_posts_deny():
+    from smagentic.cli import handle_permit
+
+    mock_resp = MagicMock()
+
+    with patch("niquests.post", return_value=mock_resp) as mock_post:
+        handle_permit(_make_args(tool_call_id="tc-2", decision="no", persist=True))
+        mock_post.assert_called_once_with(
+            "http://localhost:8000/permissions/tc-2",
+            json={"allowed": False, "persist": True},
+        )
 
 
 def test_handle_reply_single_transition_auto_selected():

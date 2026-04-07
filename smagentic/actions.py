@@ -1,5 +1,4 @@
 from smagentic.magic import MagicModel
-from smagentic.messages import PermissionPrompt
 from smagentic.task import FinalizedTaskStep, PendingTaskStep, TaskStep
 
 
@@ -17,14 +16,8 @@ class PendingAction(Action):
     transitions: list[str]
 
 
-class PermissionAction(Action):
-    task: PendingTaskStep
-    prompt: PermissionPrompt
-    role: str
-
-
 class StopAction(Action):
     task: FinalizedTaskStep
 
 
-AnyAction = NextAction | PendingAction | PermissionAction | StopAction
+AnyAction = NextAction | PendingAction | StopAction

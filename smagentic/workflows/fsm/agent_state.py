@@ -5,11 +5,17 @@ from typing import Any, ClassVar
 
 from pydantic import Field
 
-from smagentic.actions import Action, PermissionAction
-from smagentic.agents.agent import Agent, AgentReentry
+from smagentic.agents.agent import Agent
 from smagentic.agents.session import Session
-from smagentic.context import FileAccess, require_app_context, try_get_app_context
-from smagentic.messages import Message, PermissionPrompt, UserMessage
+from smagentic.context import (
+    FileAccess,
+    TaskContext,
+    require_app_context,
+    reset_task_context,
+    try_get_app_context,
+    use_task_context,
+)
+from smagentic.messages import Message, UserMessage
 from smagentic.permissions import PathPermission, Permissions
 from smagentic.task import FinalizedTaskStep, PendingTaskStep
 from smagentic.tool import Tool, ToolKind, tool
@@ -131,14 +137,9 @@ class AgentState(State):
     async def execute(
         self,
         task: PendingTaskStep,
-    ) -> PendingTaskStep | FinalizedTaskStep | Action:
+    ) -> PendingTaskStep | FinalizedTaskStep:
         transition_tool = make_transition_tool(self.transitions)
         role = self.role or self.agent.role or task.state_name
-
-        # NB: Currently, only one instance of each type is stored by these helpers, but this uses
-        # while with pop rather than if in case it's made into a stack later.
-        while reentry := task.context_pop_instance(AgentReentry):
-            self.agent.apply_agent_reentry(reentry)
 
         task_session_cache = _SESSION_CACHE.setdefault(task.task_id, {})
         session_id = task_session_cache.get(role)
@@ -157,55 +158,49 @@ class AgentState(State):
             extra_tools.append(make_spawn_tool(task))
 
         hints = 0
+        token = use_task_context(TaskContext(task=task, role=role))
 
-        while True:
-            response, exiting_calls = await self.agent.call(
-                messages,
-                *extra_tools,
-                session=session,
-            )
-
-            if session.session_id and role not in task_session_cache:
-                task_session_cache[role] = session.session_id
-
-            if prompts := response.get_content(PermissionPrompt):
-                if len(prompts) > 1:
-                    msg = "Expected at most one permission prompt: only processing first prompt"
-                    log.warning(msg)
-                return PermissionAction(
-                    task=task,
-                    prompt=prompts[0],
-                    role=role,
+        try:
+            while True:
+                response, exiting_calls = await self.agent.call(
+                    messages,
+                    *extra_tools,
+                    session=session,
                 )
 
-            transition_calls = [
-                call for call in exiting_calls if isinstance(call.result, TransitionCall)
-            ]
+                if session.session_id and role not in task_session_cache:
+                    task_session_cache[role] = session.session_id
 
-            if not transition_calls:
-                hints += 1
-                messages.append(
-                    UserMessage(
-                        message="No transition: please use the transition tool when you are done processing."
+                transition_calls = [
+                    call for call in exiting_calls if isinstance(call.result, TransitionCall)
+                ]
+
+                if not transition_calls:
+                    hints += 1
+                    messages.append(
+                        UserMessage(
+                            message="No transition: please use the transition tool when you are done processing."
+                        )
                     )
-                )
-            elif len(transition_calls) > 1:
-                hints += 1
-                messages.append(
-                    UserMessage(
-                        message="Ambiguous transition: please call the transition tool at most once."
+                elif len(transition_calls) > 1:
+                    hints += 1
+                    messages.append(
+                        UserMessage(
+                            message="Ambiguous transition: please call the transition tool at most once."
+                        )
                     )
-                )
-            else:
-                transition = transition_calls[0].result
-                if not isinstance(transition, TransitionCall):
-                    raise ValueError
-                return task.finalize(
-                    message=transition.message, context_updates=transition.context_updates
-                ).next_task(
-                    transition.to_state,
-                    spawned_task_ids=task.spawned_task_ids,
-                )
+                else:
+                    transition = transition_calls[0].result
+                    if not isinstance(transition, TransitionCall):
+                        raise ValueError
+                    return task.finalize(
+                        message=transition.message, context_updates=transition.context_updates
+                    ).next_task(
+                        transition.to_state,
+                        spawned_task_ids=task.spawned_task_ids,
+                    )
 
-            if hints > AgentState.MAX_HINTS:
-                raise RuntimeError("AgentState did not exit correctly")
+                if hints > AgentState.MAX_HINTS:
+                    raise RuntimeError("AgentState did not exit correctly")
+        finally:
+            reset_task_context(token)

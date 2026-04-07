@@ -1,11 +1,10 @@
 import pytest
 
-from smagentic.actions import Action, NextAction, PendingAction, PermissionAction
+from smagentic.actions import Action, NextAction, PendingAction
 from smagentic.agents import CommonAgent
-from smagentic.context import FileAccess
+from smagentic.context import FileAccess, get_task_context
 from smagentic.messages import (
     AssistantMessage,
-    PermissionPrompt,
     TextContent,
 )
 from smagentic.permissions import (
@@ -23,7 +22,6 @@ from smagentic.workflows.fsm import (
     TerminalState,
     UserState,
 )
-from smagentic.workflows.fsm.agent_state import AgentReentry
 from tests.helpers import MockProvider, assert_magic_roundtrip, make_transition_response
 
 
@@ -214,103 +212,59 @@ def test_smw_validates_transition_targets():
         )
 
 
-def test_permission_action_roundtrip():
-    task = _make_task()
-    action = PermissionAction(
-        task=task,
-        prompt=PermissionPrompt(
-            title="foo",
-            tool_call_id="tc-1",
-            permission=ExecutePermission(allowed=False),
-        ),
-        role="work",
-    )
-    assert_magic_roundtrip(Action, action)
+async def test_agent_state_sets_task_context():
+    """AgentState.execute() sets TaskContext for the duration of the agent loop."""
+    captured_ctx = None
+
+    provider = MockProvider(responses=[make_transition_response("done", "finished")])
+    original_call = CommonAgent.call
+
+    async def capturing_call(self, messages, *extra_tools, session=None):
+        nonlocal captured_ctx
+        captured_ctx = get_task_context()
+        return await original_call(self, messages, *extra_tools, session=session)
+
+    CommonAgent.call = capturing_call  # type: ignore[assignment]
+    try:
+        agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
+        state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
+        task = _make_task()
+        await state.execute(task)
+    finally:
+        CommonAgent.call = original_call
+
+    assert captured_ctx is not None
+    assert captured_ctx.task is task
+    assert captured_ctx.role == "state"
 
 
-def _make_permission_response() -> AssistantMessage:
-    return AssistantMessage(
-        content=[
-            PermissionPrompt(
-                tool_call_id="tc-1",
-                title="Bash",
-                permission=ExecutePermission(allowed=False),
-            )
-        ]
-    )
+async def test_agent_state_task_context_uses_explicit_role():
+    """TaskContext role reflects AgentState.role when explicitly set."""
+    captured_ctx = None
 
+    provider = MockProvider(responses=[make_transition_response("done", "finished")])
+    original_call = CommonAgent.call
 
-async def test_agent_state_returns_permission_action_on_prompt():
-    provider = MockProvider(responses=[_make_permission_response()])
-    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
-    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
-    task = _make_task()
+    async def capturing_call(self, messages, *extra_tools, session=None):
+        nonlocal captured_ctx
+        captured_ctx = get_task_context()
+        return await original_call(self, messages, *extra_tools, session=session)
 
-    result = await state.execute(task)
+    CommonAgent.call = capturing_call  # type: ignore[assignment]
+    try:
+        agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
+        state = AgentState(agent=agent, state_prompt="do work", transitions=["done"], role="worker")
+        await state.execute(_make_task())
+    finally:
+        CommonAgent.call = original_call
 
-    assert isinstance(result, PermissionAction)
-    assert result.prompt.tool_call_id == "tc-1"
-    assert isinstance(result.prompt.permission, ExecutePermission)
-    assert result.prompt.permission.allowed is False
-    assert result.role == "state"  # defaults to state_name
-
-
-async def test_agent_state_permission_action_uses_explicit_role():
-    provider = MockProvider(responses=[_make_permission_response()])
-    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
-    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"], role="worker")
-    task = _make_task()
-
-    result = await state.execute(task)
-
-    assert isinstance(result, PermissionAction)
-    assert result.role == "worker"
-
-
-async def test_agent_state_permission_returns_permission_action():
-    """Permission prompt from agent results in a PermissionAction."""
-    provider = MockProvider(responses=[_make_permission_response()])
-    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
-    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
-    task = _make_task()
-
-    result = await state.execute(task)
-
-    assert isinstance(result, PermissionAction)
-    assert result.task.state_name == task.state_name
-    assert result.prompt.tool_call_id == "tc-1"
-
-
-async def test_agent_state_reentry_resolves_permission():
-    """On re-entry with AgentReentry, permission is resolved and agent continues."""
-    provider = MockProvider(
-        responses=[
-            _make_permission_response(),
-            make_transition_response("done", "finished"),
-        ]
-    )
-    agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
-    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
-    task = _make_task()
-
-    # First execute — returns PermissionAction
-    perm_action = await state.execute(task)
-    assert isinstance(perm_action, PermissionAction)
-
-    # Re-enter with the same task (simulating permission resolution)
-    reentry_task = perm_action.task
-    result = await state.execute(reentry_task)
-
-    # Should have transitioned
-    assert isinstance(result, PendingTaskStep)
-    assert result.state_name == "done"
-    # AgentReentry should have been consumed (popped) on read
-    assert reentry_task.context_get_instance(AgentReentry) is None
+    assert captured_ctx is not None
+    assert captured_ctx.role == "worker"
 
 
 async def test_agent_state_merges_accumulated_permissions():
     """Accumulated permissions are merged with base permissions on session."""
-    provider = MockProvider(responses=[_make_permission_response()])
+    provider = MockProvider(responses=[make_transition_response("done", "finished")])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
     state = AgentState(
         agent=agent,
@@ -324,9 +278,8 @@ async def test_agent_state_merges_accumulated_permissions():
 
     result = await state.execute(task)
 
-    assert isinstance(result, PermissionAction)
-    # The accumulated permissions should be carried forward
-    assert "state" in result.task.role_permissions
+    assert isinstance(result, PendingTaskStep)
+    assert result.state_name == "done"
 
 
 async def test_agent_state_scratch_dir_read_permissions():

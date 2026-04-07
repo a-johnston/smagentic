@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from smagentic.actions import AnyAction, NextAction, StopAction
 from smagentic.context import AppContext, require_app_context
 from smagentic.magic import MagicModel
+from smagentic.permissions import PermissionResponse
 from smagentic.store import status_from_action
 from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep, TaskStep
 
@@ -113,3 +114,50 @@ async def get_workflow(workflow_name: str, ctx: ConfiguredAppContext) -> dict[st
     if workflow is None:
         raise HTTPException(status_code=404, detail=f"Workflow {workflow_name!r} not found")
     return workflow.model_dump()
+
+
+class PermissionSummary(BaseModel):
+    tool_call_id: str
+    title: str
+    permission: dict[str, Any]
+    role: str
+    task_id: str
+
+
+class ResolvePermissionArgs(BaseModel):
+    allowed: bool
+    persist: bool = False
+
+
+@router.get("/permissions")
+async def list_permissions(ctx: ConfiguredAppContext) -> list[PermissionSummary]:
+    return [
+        PermissionSummary(
+            tool_call_id=p.tool_call_id,
+            title=p.title,
+            permission=p.permission.model_dump(),
+            role=p.role,
+            task_id=p.task.task_id,
+        )
+        for p in ctx.pending_permissions.values()
+    ]
+
+
+@router.post("/permissions/{tool_call_id}")
+async def resolve_permission(
+    tool_call_id: str,
+    args: ResolvePermissionArgs,
+    ctx: ConfiguredAppContext,
+) -> dict[str, str]:
+    prompt = ctx.pending_permissions.get(tool_call_id)
+    if prompt is None:
+        raise HTTPException(status_code=404, detail="Permission request not found")
+    if prompt.future is None:
+        raise HTTPException(status_code=500, detail="No future on permission prompt")
+    response = PermissionResponse(
+        permission=prompt.permission,
+        allowed=args.allowed,
+        persist=args.persist,
+    )
+    prompt.future.set_result(response)
+    return {"status": "resolved"}

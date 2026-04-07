@@ -12,12 +12,14 @@ from acp.schema import (
 
 from smagentic.agents.acp.transport import AcpClient, StdioAcpTransport
 from smagentic.agents.session import Session
-from smagentic.messages import PermissionPrompt
+from smagentic.context import AppContext, TaskContext, use_app_context, use_task_context
 from smagentic.permissions import (
     ExecutePermission,
+    PermissionResponse,
     Permissions,
     ReadPermission,
 )
+from smagentic.task import InitialTaskStep
 from smagentic.tool import ToolKind
 
 _spawn_agent_process = "smagentic.agents.acp.transport.spawn_agent_process"
@@ -38,6 +40,10 @@ def _make_spawn_cm(conn: MagicMock) -> MagicMock:
     cm.__aenter__ = AsyncMock(return_value=(conn, MagicMock()))
     cm.__aexit__ = AsyncMock(return_value=None)
     return cm
+
+
+def _make_task():
+    return InitialTaskStep.create("test", "msg").next_task("state")
 
 
 def test_stdio_transport_type_discriminator():
@@ -173,120 +179,140 @@ async def test_map_tool_kind_unknown_maps_to_other():
     assert _map_tool_kind(None) == ToolKind.Other
 
 
-async def test_handle_permission_no_policy_enqueues_prompt():
+async def test_handle_permission_no_policy_creates_pending_prompt():
+    """When no policy matches, _handle_permission creates a pending permission prompt
+    in AppContext and awaits resolution."""
+    task = _make_task()
+    app_ctx = AppContext.create()
+
     transport = StdioAcpTransport(command=["x"])
-    session = Session()
-    transport._sessions["s1"] = session
-    transport._permission_queues["s1"] = asyncio.Queue()
     options = _make_options("allow_once")
     tool_call = _make_tool_call_update("tc-1", "execute")
 
-    task = asyncio.create_task(transport._handle_permission(options, "s1", tool_call))
-    await asyncio.sleep(0)
+    with use_app_context(app_ctx):
+        use_task_context(TaskContext(task=task, role="agent"))
+        try:
+            handler_task = asyncio.create_task(
+                transport._handle_permission(options, "s1", tool_call)
+            )
+            await asyncio.sleep(0)
 
-    assert not task.done()
-    assert "tc-1" in transport._pending_permissions
+            # A pending permission should have been registered
+            assert len(app_ctx.pending_permissions) == 1
+            prompt = next(iter(app_ctx.pending_permissions.values()))
+            assert isinstance(prompt.permission, ExecutePermission)
+            assert prompt.future is not None
 
-    prompt = transport._permission_queues["s1"].get_nowait()
-    assert isinstance(prompt, PermissionPrompt)
-    assert prompt.tool_call_id == "tc-1"
-    assert isinstance(prompt.permission, ExecutePermission)
-    assert prompt.permission.kind == ToolKind.Execute
+            # Resolve the permission
+            prompt.future.set_result(
+                PermissionResponse(permission=prompt.permission, allowed=True, persist=False)
+            )
+            result = await handler_task
+            assert isinstance(result.outcome, AllowedOutcome)
 
-    transport.resolve_permission("tc-1", True)
-    result = await task
-    assert isinstance(result.outcome, AllowedOutcome)
+            # Prompt should be cleaned up
+            assert len(app_ctx.pending_permissions) == 0
+        finally:
+            use_task_context(None)
 
 
-async def test_handle_permission_no_policy_deny_resolves_denied():
+async def test_handle_permission_deny_returns_denied():
+    """Denying a permission via future returns DeniedOutcome to ACP."""
+    task = _make_task()
+    app_ctx = AppContext.create()
+
     transport = StdioAcpTransport(command=["x"])
-    session = Session()
-    transport._sessions["s1"] = session
-    transport._permission_queues["s1"] = asyncio.Queue()
     options = _make_options("allow_once", "reject_once")
     tool_call = _make_tool_call_update("tc-2", "execute")
 
-    task = asyncio.create_task(transport._handle_permission(options, "s1", tool_call))
-    await asyncio.sleep(0)
+    with use_app_context(app_ctx):
+        use_task_context(TaskContext(task=task, role="agent"))
+        try:
+            handler_task = asyncio.create_task(
+                transport._handle_permission(options, "s1", tool_call)
+            )
+            await asyncio.sleep(0)
 
-    transport.resolve_permission("tc-2", False)
-    result = await task
-    assert isinstance(result.outcome, DeniedOutcome)
+            prompt = next(iter(app_ctx.pending_permissions.values()))
+            assert prompt.future is not None
+            prompt.future.set_result(
+                PermissionResponse(permission=prompt.permission, allowed=False, persist=False)
+            )
+            result = await handler_task
+            assert isinstance(result.outcome, DeniedOutcome)
+        finally:
+            use_task_context(None)
 
 
-async def test_handle_permission_policy_allow():
+async def test_handle_permission_policy_allow_skips_prompt():
+    """When the task's accumulated permissions match, no prompt is created."""
+    task = _make_task()
+    task.role_permissions["agent"] = Permissions(permissions=[ReadPermission(allowed=True)])
+    app_ctx = AppContext.create()
+
     transport = StdioAcpTransport(command=["x"])
-    session = Session(permissions=Permissions(permissions=[ReadPermission(allowed=True)]))
-    transport._sessions["s1"] = session
     options = _make_options("allow_once", "reject_once")
     tool_call = _make_tool_call_update("tc-1", "read")
 
-    result = await transport._handle_permission(options, "s1", tool_call)
-    assert isinstance(result.outcome, AllowedOutcome)
+    with use_app_context(app_ctx):
+        use_task_context(TaskContext(task=task, role="agent"))
+        try:
+            result = await transport._handle_permission(options, "s1", tool_call)
+            assert isinstance(result.outcome, AllowedOutcome)
+            assert len(app_ctx.pending_permissions) == 0
+        finally:
+            use_task_context(None)
 
 
-async def test_handle_permission_policy_deny():
+async def test_handle_permission_policy_deny_skips_prompt():
+    """When the task's accumulated permissions deny, no prompt is created."""
+    task = _make_task()
+    task.role_permissions["agent"] = Permissions(permissions=[ExecutePermission(allowed=False)])
+    app_ctx = AppContext.create()
+
     transport = StdioAcpTransport(command=["x"])
-    session = Session(permissions=Permissions(permissions=[ExecutePermission(allowed=False)]))
-    transport._sessions["s1"] = session
     options = _make_options("allow_once", "reject_once")
     tool_call = _make_tool_call_update("tc-1", "execute")
 
-    result = await transport._handle_permission(options, "s1", tool_call)
-    assert isinstance(result.outcome, DeniedOutcome)
+    with use_app_context(app_ctx):
+        use_task_context(TaskContext(task=task, role="agent"))
+        try:
+            result = await transport._handle_permission(options, "s1", tool_call)
+            assert isinstance(result.outcome, DeniedOutcome)
+            assert len(app_ctx.pending_permissions) == 0
+        finally:
+            use_task_context(None)
 
 
-async def test_resolve_permission_pops_from_dict():
+async def test_handle_permission_persist_adds_to_task():
+    """When persist=True in the response, the permission is added to the task."""
+    task = _make_task()
+    app_ctx = AppContext.create()
+
     transport = StdioAcpTransport(command=["x"])
-    loop = asyncio.get_running_loop()
-    future = loop.create_future()
-    transport._pending_permissions["tc-1"] = future
-
-    transport.resolve_permission("tc-1", True)
-
-    assert future.done()
-    assert future.result() is True
-    assert "tc-1" not in transport._pending_permissions
-
-
-async def test_resolve_permission_unknown_id_is_noop():
-    transport = StdioAcpTransport(command=["x"])
-    transport.resolve_permission("no-such-id", True)  # must not raise
-
-
-async def test_concurrent_sessions_isolate_permission_queues():
-    """Two sessions on the same transport get independent permission queues."""
-    transport = StdioAcpTransport(command=["x"])
-    s1 = Session(session_id="s1")
-    s2 = Session(session_id="s2")
-    transport._sessions["s1"] = s1
-    transport._sessions["s2"] = s2
-    transport._permission_queues["s1"] = asyncio.Queue()
-    transport._permission_queues["s2"] = asyncio.Queue()
-
     options = _make_options("allow_once")
-    tc1 = _make_tool_call_update("tc-s1", "execute")
-    tc2 = _make_tool_call_update("tc-s2", "read")
+    tool_call = _make_tool_call_update("tc-1", "execute")
 
-    # Fire both permission handlers concurrently
-    task1 = asyncio.create_task(transport._handle_permission(options, "s1", tc1))
-    task2 = asyncio.create_task(transport._handle_permission(options, "s2", tc2))
-    await asyncio.sleep(0)
+    with use_app_context(app_ctx):
+        use_task_context(TaskContext(task=task, role="agent"))
+        try:
+            handler_task = asyncio.create_task(
+                transport._handle_permission(options, "s1", tool_call)
+            )
+            await asyncio.sleep(0)
 
-    # Each session's queue gets only its own prompt
-    p1 = transport._permission_queues["s1"].get_nowait()
-    p2 = transport._permission_queues["s2"].get_nowait()
-    assert p1.tool_call_id == "tc-s1"
-    assert p2.tool_call_id == "tc-s2"
+            prompt = next(iter(app_ctx.pending_permissions.values()))
+            assert prompt.future is not None
+            prompt.future.set_result(
+                PermissionResponse(permission=prompt.permission, allowed=True, persist=True)
+            )
+            await handler_task
 
-    # Queues are empty — no cross-contamination
-    assert transport._permission_queues["s1"].empty()
-    assert transport._permission_queues["s2"].empty()
-
-    # Resolve independently
-    transport.resolve_permission("tc-s1", True)
-    transport.resolve_permission("tc-s2", False)
-    r1 = await task1
-    r2 = await task2
-    assert isinstance(r1.outcome, AllowedOutcome)
-    assert isinstance(r2.outcome, DeniedOutcome)
+            # Permission should be persisted on the task
+            assert "agent" in task.role_permissions
+            perms = task.role_permissions["agent"].permissions
+            assert len(perms) == 1
+            assert isinstance(perms[0], ExecutePermission)
+            assert perms[0].allowed is True
+        finally:
+            use_task_context(None)

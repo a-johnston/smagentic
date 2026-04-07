@@ -4,18 +4,15 @@ from smagentic.agents import Session
 from smagentic.agents.acp.acp_agent import AcpAgent, _format_messages
 from smagentic.agents.acp.tool_server import ToolCallCapture, ToolServer
 from smagentic.agents.acp.transport import AcpTransport
-from smagentic.agents.agent import PermissionAgentReentry
 from smagentic.messages import (
     AssistantMessage,
     Message,
-    PermissionPrompt,
     TextContent,
     ToolCall,
     ToolMessage,
     ToolResult,
     UserMessage,
 )
-from smagentic.permissions import ExecutePermission
 from smagentic.tool import Tool, tool
 
 
@@ -38,9 +35,6 @@ class FakeTransport(AcpTransport):
     async def get_tool_server(self, session: Session) -> ToolServer:
         self._tool_server._exiting_results = self._exiting_results
         return self._tool_server
-
-    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
-        pass
 
     async def run(self, input: str, session: Session) -> str:
         self._calls.append((input, session))
@@ -244,62 +238,3 @@ async def test_close_delegates_to_transport():
     agent = AcpAgent(name="bot", transport=transport)
     await agent.close()
     assert transport._closed is True
-
-
-class _PromptTransport(AcpTransport):
-    def __init__(self, results: list) -> None:
-        super().__init__()
-        self._results = list(results)
-        self._call_count = 0
-        self._resolved: dict[str, bool] = {}
-        self._tool_server = ToolServer()
-
-    async def create_session(self) -> Session:
-        return Session(session_id="mock-session")
-
-    async def cleanup_session(self, session: Session) -> None:
-        raise NotImplementedError
-
-    async def get_tool_server(self, session: Session) -> ToolServer:
-        return self._tool_server
-
-    async def run(self, input: str, session: Session) -> str | PermissionPrompt:
-        result = self._results[self._call_count]
-        self._call_count += 1
-        return result
-
-    async def close(self) -> None:
-        pass
-
-    def resolve_permission(self, tool_call_id: str, allowed: bool) -> None:
-        self._resolved[tool_call_id] = allowed
-
-
-async def test_acp_agent_returns_permission_prompt_in_message():
-    prompt = PermissionPrompt(
-        tool_call_id="tc-1",
-        title="Bash",
-        permission=ExecutePermission(allowed=False),
-    )
-    transport = _PromptTransport(results=[prompt])
-    agent = AcpAgent(name="test", transport=transport, system_prompt="")
-
-    response, results = await agent.call([UserMessage(message="do something")])
-
-    assert results == []
-    found = response.get_content(PermissionPrompt)
-    assert len(found) == 1
-    assert found[0].tool_call_id == "tc-1"
-
-
-async def test_acp_agent_resolve_permission_delegates_to_transport():
-    prompt = PermissionPrompt(
-        tool_call_id="tc-1",
-        title="Bash",
-        permission=ExecutePermission(allowed=False),
-    )
-    transport = _PromptTransport(results=[prompt])
-    agent = AcpAgent(name="test", transport=transport, system_prompt="")
-
-    agent.apply_agent_reentry(PermissionAgentReentry(tool_call_id="tc-1", allowed=True))
-    assert transport._resolved == {"tc-1": True}
