@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 if TYPE_CHECKING:
     from smagentic.permissions import PermissionPrompt
@@ -22,7 +22,7 @@ class FileAccess(StrEnum):
 
 @dataclass(frozen=True)
 class TaskContext:
-    """Execution context for the current task step, set by the workflow before entering the agent loop."""
+    """Execution context for the current task step."""
 
     task: PendingTaskStep
     role: str
@@ -43,28 +43,51 @@ def try_get_task_context() -> TaskContext | None:
 
 
 def use_task_context(ctx: TaskContext | None) -> Token[TaskContext | None]:
-    """Set the task context. Returns a token for token-based reset."""
     return _task_context.set(ctx)
-
-
-def reset_task_context(token: Token[TaskContext | None]) -> None:
-    """Reset the task context to the state captured by the token."""
-    _task_context.reset(token)
 
 
 @dataclass
 class AppContext:
-    """Application-wide context accessible via contextvar.
-
-    Holds the shared state that components (runner, workers, states) need:
-    workflows, store, and toolboxes.
-    """
+    """Application-wide context for shared configured instances. Not context-local."""
 
     store: TaskStore
     runner: Runner
     workflows: dict[str, Workflow] = field(default_factory=dict)
     toolboxes: dict[str, Toolbox] = field(default_factory=dict)
     pending_permissions: dict[str, PermissionPrompt] = field(default_factory=dict)
+
+    async def run_workflow(
+        self,
+        workflow_name: str,
+        message: str,
+        context: dict[str, Any] | None = None,
+        parent_task: PendingTaskStep | None | Literal[""] = "",
+    ) -> str:
+        """Run a workflow given by name with an initial message and context. If `parent_task` is
+        provided or the argument is omitted and this method is called within a task frame, the new
+        workflow run is marked as a subtask and will be required for the transition out of the
+        `parent_task` to run. If `parent_task=None`, the workflow run will not be marked as a sub-
+        task even if running within a task frame.
+
+        Args:
+            workflow_name: Name of the workflow to spawn.
+            message: Input message to pass to the sub-workflow.
+            context: Optional context dict to pass to workflow
+            parent_task: Optional task to register spawned task as a subtask of
+        """
+        if workflow := self.workflows.get(workflow_name):
+            task_id = await self.runner.submit_new(
+                workflow=workflow,
+                message=message,
+                context=context,
+            )
+            if parent_task == "" and (task_context := try_get_task_context()):
+                parent_task = task_context.task
+            if parent_task:
+                parent_task.spawned_task_ids.append(task_id)
+            return task_id
+        available = sorted(self.workflows.keys())
+        raise ValueError(f"Unknown workflow '{workflow_name}', available: {available}")
 
     def with_workflow(self, workflow: Workflow) -> Self:
         if workflow.name in self.workflows:

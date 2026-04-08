@@ -11,7 +11,6 @@ from smagentic.context import (
     FileAccess,
     TaskContext,
     require_app_context,
-    reset_task_context,
     try_get_app_context,
     use_task_context,
 )
@@ -93,17 +92,13 @@ def make_spawn_tool(
             message: Input message to pass to the sub-workflow.
             context: Optional context dict to pass to workflow
         """
-        ctx = require_app_context()
-        if workflow := ctx.workflows.get(workflow_name):
-            task_id = await ctx.runner.submit_new(
-                workflow=workflow,
-                message=message,
-                context=context,
-            )
-            task.spawned_task_ids.append(task_id)
-            return f"Spawned workflow '{workflow_name}' (task {task_id})"
-        available = sorted(ctx.workflows.keys())
-        raise ValueError(f"Unknown workflow '{workflow_name}', available: {available}")
+        task_id = await require_app_context().run_workflow(
+            workflow_name=workflow_name,
+            message=message,
+            context=context,
+            parent_task=task,
+        )
+        return f"Spawned workflow '{workflow_name}' (task {task_id})"
 
     return spawn_workflow
 
@@ -158,9 +153,8 @@ class AgentState(State):
             extra_tools.append(make_spawn_tool(task))
 
         hints = 0
-        token = use_task_context(TaskContext(task=task, role=role))
 
-        try:
+        with use_task_context(TaskContext(task=task, role=role)):
             while True:
                 response, exiting_calls = await self.agent.call(
                     messages,
@@ -202,5 +196,3 @@ class AgentState(State):
 
                 if hints > AgentState.MAX_HINTS:
                     raise RuntimeError("AgentState did not exit correctly")
-        finally:
-            reset_task_context(token)
