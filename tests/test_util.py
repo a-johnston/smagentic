@@ -1,3 +1,5 @@
+import pytest
+
 from smagentic.util import get_fqn, import_from_module, merge, partition
 
 
@@ -26,3 +28,9 @@ def test_get_and_import_fqn():
     fqn = get_fqn(get_fqn)
     assert fqn == "smagentic.util.get_fqn"
     assert import_from_module(fqn) == get_fqn
+
+
+def test_import_wrong_type_error():
+    expected = "Value at 'smagentic.util.get_fqn' is not an instance of int"
+    with pytest.raises(ValueError, match=expected):
+        import_from_module("smagentic.util.get_fqn", int)

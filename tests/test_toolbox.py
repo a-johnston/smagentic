@@ -110,11 +110,6 @@ async def test_get_toolbox_tools_closed():
     assert "close_toolboxes" not in names
 
 
-# ---------------------------------------------------------------------------
-# Agent integration tests
-# ---------------------------------------------------------------------------
-
-
 def _get_basic_toolbox(default_open: bool = False, *extra: Tool) -> Toolbox:
     @tool
     def work() -> str:

@@ -7,6 +7,7 @@ from typing import Any
 import mcp.types as mcp_types
 import uvicorn
 from mcp import ServerSession
+from mcp.server.lowlevel.server import NotificationOptions
 from mcp.server.lowlevel.server import Server as McpServer
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.applications import Starlette
@@ -99,11 +100,9 @@ class ToolServer:
         _orig_create_init = server.create_initialization_options
 
         def _create_init_with_tools_changed(notification_options=None, **kwargs):
-            from mcp.server.lowlevel.server import NotificationOptions
-
-            opts = notification_options or NotificationOptions()
-            opts.tools_changed = True
-            return _orig_create_init(notification_options=opts, **kwargs)
+            if not notification_options:
+                notification_options = NotificationOptions(tools_changed=True)
+            return _orig_create_init(notification_options=notification_options, **kwargs)
 
         server.create_initialization_options = _create_init_with_tools_changed  # type: ignore[assignment]
 
@@ -127,7 +126,7 @@ class ToolServer:
                 raise
             if tool.return_to_workflow:
                 tool_result = ToolResult(
-                    tool_call=ToolCall(id="", name=name, kwargs=arguments),
+                    tool_call=ToolCall(name=name, kwargs=arguments),
                     result=result,
                     is_error=False,
                     return_to_workflow=True,

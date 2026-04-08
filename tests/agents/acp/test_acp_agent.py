@@ -130,7 +130,7 @@ async def test_call_with_exiting_result_returns_tool_results():
     transition_tool = _make_transition_tool()
     transport = _ExitingTransport(responses=["Transitioning now."])
     transport._capture = ToolResult(
-        tool_call=ToolCall(id="", name="transition", kwargs={"state": "done"}),
+        tool_call=ToolCall(name="transition", kwargs={"state": "done"}),
         result="done",
         return_to_workflow=True,
     )
@@ -145,13 +145,6 @@ async def test_call_with_exiting_result_returns_tool_results():
     assert results[0].return_to_workflow is True
     assert results[0].tool_call.name == "transition"
     assert results[0].result == "done"
-
-
-class _ErrorTransport(FakeTransport, key="error"):
-    error_msg: str = "kaboom"
-
-    async def run(self, input: str, session: Session) -> str:
-        raise RuntimeError(self.error_msg)
 
 
 async def test_call_sends_only_new_messages_on_second_call():

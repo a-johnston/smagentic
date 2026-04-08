@@ -19,6 +19,9 @@ class C(A):
     c: str
 
 
+top_level = C(a=321, c="c")
+
+
 class Data(MagicModel):
     data: list[A]
 
@@ -37,6 +40,11 @@ class MagicModelTest(TestCase):
         self.assertEqual(self.expected_c, A.model_validate(self.raw_c))
         self.assertEqual(self.raw_b, self.expected_b.model_dump())
         self.assertEqual(self.raw_c, self.expected_c.model_dump())
+
+    def test_import_path_resolution(self):
+        absolute = A.model_validate("%tests.test_magic.top_level")
+        self.assertEqual(top_level, absolute)
+        self.assertIsNot(top_level, absolute)
 
     def test_nested_resolution(self):
         self.assertEqual(self.expected_data, Data.model_validate(self.raw_data))
@@ -107,6 +115,10 @@ class BuzzOnlyContainer(MagicModel):
     favorite_buzz: BuzzFooBar
 
 
+top_level_fizz = FizzFooBar(value=321)
+top_level_buzz = BuzzFooBar(value=456)
+
+
 class NamedMagicModelTest(TestCase):
     def test_context_registration_and_string_resolution(self):
         raw = {"foobars": {"fizz:a": {"value": 1}, "buzz:b": {"value": 2}}, "favorite": "b"}
@@ -132,7 +144,7 @@ class NamedMagicModelTest(TestCase):
         assert container.sub_container.favorite.value == 2
 
     def test_registered_instance_name_conflict(self):
-        raw = {"foobars": {"fizz:a": {"value": 1}, "a": {"type": "fizz", "value": 1}}}
+        raw = {"foobars": {"fizz:a": {"value": 1}, "a": {"type": "fizz", "value": 2}}}
         with self.assertRaises(ValidationError) as exc_info:
             NoUpdateKeyFoobarContainer.model_validate(raw)
         exc = unpack_validation_error(exc_info.exception)
@@ -172,7 +184,7 @@ class NamedMagicModelTest(TestCase):
 
     def test_dict_instance_name_conflict(self):
         raw = {
-            "foobars": {"fizz:a": {"value": 1}, "a": {"type": "fizz", "value": 1}},
+            "foobars": {"fizz:a": {"value": 1}, "a": {"type": "fizz", "value": 2}},
             "favorite": "a",
         }
         with self.assertRaises(ValidationError) as exc_info:
@@ -180,3 +192,35 @@ class NamedMagicModelTest(TestCase):
         exc = unpack_validation_error(exc_info.exception)
         expected = "Key 'a' already registered in current frame for FizzFooBar"
         self.assertEqual(str(exc), expected)
+
+    def test_named_import_path_resolution(self):
+        instance = FooBar.model_validate("%tests.test_magic.top_level_fizz")
+        assert instance.value == top_level_fizz.value
+        assert instance.name == "top_level_fizz"  # Module name is injected
+        assert top_level_fizz.name == ""  # Original value not modified
+
+        raw = {
+            "foobars": {"fubar": "%tests.test_magic.top_level_fizz"},
+            "favorite": "top_level_fizz",
+        }
+        container = FoobarContainer.model_validate(raw)
+        # Name is not overridden by dict key
+        instance = container.favorite
+        assert instance.name == "top_level_fizz"
+        # update_key uses the instance name
+        assert container.foobars == {"top_level_fizz": instance}
+        assert top_level_fizz.name == ""  # Original value not modified
+
+    def test_named_import_invalid_path_error(self):
+        with self.assertRaises(ValidationError) as exc_info:
+            FizzFooBar.model_validate("%badness")
+        exc = unpack_validation_error(exc_info.exception)
+        expected = "Cannot import 'badness': must be a dotted path like 'pkg.mod.fn'"
+        assert str(exc) == expected
+
+    def test_named_import_wrong_type_error(self):
+        with self.assertRaises(ValidationError) as exc_info:
+            FizzFooBar.model_validate("%tests.test_magic.top_level_buzz")
+        exc = unpack_validation_error(exc_info.exception)
+        expected = "Value at 'tests.test_magic.top_level_buzz' is not an instance of FizzFooBar"
+        assert str(exc) == expected

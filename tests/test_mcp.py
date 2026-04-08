@@ -49,9 +49,6 @@ def toolbox():
     )
 
 
-# --- Transport model tests ---
-
-
 def test_stdio_transport_discriminator():
     t = StdioMcpTransport(command="node", args=["server.js"])
     assert t.model_dump()["type"] == "stdio"
@@ -70,9 +67,6 @@ def test_toolbox_serialization():
     data = tb.model_dump()
     assert data["transport"]["type"] == "stdio"
     assert data["transport"]["command"] == "node"
-
-
-# --- Connection lifecycle ---
 
 
 async def test_connect_initializes_session(toolbox):
@@ -107,9 +101,6 @@ async def test_close_before_connect_is_safe(toolbox):
     await toolbox.close()  # must not raise
 
 
-# --- get_tools ---
-
-
 async def test_get_tools_returns_wrapped_tools(toolbox):
     mcp_tools = [_make_mcp_tool("echo", "Echo text"), _make_mcp_tool("add", "Add numbers")]
     session = _mock_session(tools=mcp_tools)
@@ -137,9 +128,6 @@ async def test_get_tools_connects_lazily(toolbox):
         assert toolbox._session is None
         await toolbox.get_tools()
         assert toolbox._session is not None
-
-
-# --- Tool execution ---
 
 
 async def test_wrapped_tool_calls_mcp_session(toolbox):
@@ -175,9 +163,6 @@ async def test_wrapped_tool_empty_description(toolbox):
     assert tools[0].description == ""
 
 
-# --- _extract_text ---
-
-
 def test_extract_text_single_block():
     content = [TextContent(type="text", text="hello")]
     assert _extract_text(content) == "hello"
@@ -198,9 +183,6 @@ def test_extract_text_skips_non_text():
 
 def test_extract_text_empty():
     assert _extract_text([]) == ""
-
-
-# --- Helpers ---
 
 
 def _patch_mcp_connect(session):

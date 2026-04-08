@@ -74,7 +74,7 @@ async def test_set_tools_updates_tool_map():
 
 def test_get_tool_calls_clears_exiting_results():
     server = ToolServer()
-    capture = ToolResult(tool_call=ToolCall(id="", name="echo", kwargs={}), result="old")
+    capture = ToolResult(tool_call=ToolCall(name="echo", kwargs={}), result="old")
     server._exiting_results.append(capture)
     calls = server.get_exiting_tool_calls()
     assert server._exiting_results == []

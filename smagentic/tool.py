@@ -71,7 +71,6 @@ class Tool(NamedMagicModel):
     kind: ToolKind = Field(default=ToolKind.Other)
     handler: Annotated[str | ToolFn, PlainSerializer(get_fqn)]
     return_to_workflow: bool = Field(default=False)
-    changes_toolset: bool = Field(default=False)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.get_callable()(*args, **kwargs)
@@ -128,7 +127,6 @@ class Tool(NamedMagicModel):
             parameters=schema,
             handler=func,
             return_to_workflow=return_to_workflow,
-            changes_toolset=changes_toolset,
         )
 
 

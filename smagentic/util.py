@@ -6,22 +6,32 @@ import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from traceback import format_exception
-from typing import Any
+from typing import Any, overload
 from uuid import uuid4
 
 import yaml
 from pydantic import BaseModel
 
 
-def import_from_module(fqn: str) -> Any:
-    """Accept a dotted import path string or a plain callable."""
+@overload
+def import_from_module(fqn: str) -> Any: ...
+
+
+@overload
+def import_from_module[T](fqn: str, kind: type[T]) -> T: ...
+
+
+def import_from_module(fqn: str, kind: type = object) -> Any:
+    """Import a value by name from a dotted module path. If the imported value is callable and does
+    not have __name__ set, it is set to the module assigned name."""
     if "." not in fqn:
         raise ValueError(f"Cannot import '{fqn}': must be a dotted path like 'pkg.mod.fn'")
     mod_path, attr = fqn.rsplit(".", 1)
-    mod = importlib.import_module(mod_path)
+    mod = importlib.import_module(mod_path, package="smagentic")
     val = getattr(mod, attr)
-    # In the case of lambdas, use the module-assigned name
-    if not hasattr(val, "__name__"):
+    if not isinstance(val, kind):
+        raise ValueError(f"Value at {fqn!r} is not an instance of {kind.__name__}")
+    if callable(val) and not getattr(val, "__name__", None):
         val.__name__ = attr
     return val
 

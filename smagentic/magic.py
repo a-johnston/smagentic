@@ -6,16 +6,16 @@ from typing import Any, Self, cast
 
 from pydantic import (
     BaseModel,
-    BeforeValidator,
     Field,
     ModelWrapValidatorHandler,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
+    WrapValidator,
     model_validator,
 )
 from pydantic.config import ExtraValues
 
-from smagentic.util import to_snake
+from smagentic.util import import_from_module, to_snake
 
 __all__ = ["MagicModel", "NamedMagicModel"]
 
@@ -53,7 +53,7 @@ class MagicInstanceContext:
         if not self.context_stack:
             return
         instance_map = self.context_stack[-1][cls]
-        if instance.name in instance_map:
+        if (existing := instance_map.get(instance.name)) and existing != instance:
             msg = f"Key {instance.name!r} already registered in current frame for {cls.__name__}"
             raise ValueError(msg)
         instance_map[instance.name] = instance
@@ -118,7 +118,8 @@ class MagicModel(BaseModel):
     Extensions to MagicModel, such as NamedMagicModel, should provide meta=True without any other options. By default,
     model_validate will use MagicInstanceContext, which causes NamedMagicModel instances to be registered and available
     to other models nested under the same parent model. This can be disabled by providing any other context, including
-    None.
+    None. If the data being validated is a string starting with '%', the rest of the string between is loaded as a
+    dotted path whose final part should correspond to an instance of the type being validated.
     """
 
     def get_type_key(self) -> str:
@@ -205,6 +206,11 @@ class MagicModel(BaseModel):
             raise ValueError("Meta model cannot be instantiated")
         if not isinstance(data, dict):
             with MagicInstanceContext.enter_frame(info):
+                if isinstance(data, str) and data.startswith("%"):
+                    path = data[1:]
+                    data = import_from_module(path, cls).model_copy()
+                    if isinstance(data, NamedMagicModel) and not data.name:
+                        data.name = path.rsplit(".", 1)[1]
                 return handler(data)
         base = cls.get_base_model()
         discriminator = cls.get_class_discriminator()
@@ -299,7 +305,7 @@ class NamedMagicModel(MagicModel, meta=True):
         cls, value: Any, handler: ModelWrapValidatorHandler, info: ValidationInfo
     ) -> Self:
         magic_context = MagicInstanceContext.get_context(info)
-        if isinstance(value, str) and magic_context:
+        if isinstance(value, str) and not value.startswith("%") and magic_context:
             if instance := magic_context.get(cls, value):
                 return instance
             else:
@@ -320,36 +326,37 @@ class NamedMagicModel(MagicModel, meta=True):
         return instance
 
     @classmethod
-    def meta_from_key(cls, kind_sep: str = ":", update_key: bool = False) -> BeforeValidator:
+    def meta_from_key(cls, kind_sep: str = ":", update_key: bool = False) -> WrapValidator:
         """Validator for dict[str, NamedMagicModel] fields which uses the string key to determine a
         name and optionally type to use when validating the NamedMagicModel instance. This only affects
         values which are themselves also dictionaries, before model validation. If update_key is passed,
-        the validated dictionary uses the instance name as the key, dropping the type and separator if
-        those are present. A ValueError is raised if this is enabled and causes a key collision.
+        the validated dictionary uses the validated instance name as the key of the resulting dictionary.
+        A ValueError is raised if this is enabled and causes a key collision.
         """
 
-        def validator(value: Any, info: ValidationInfo) -> Any:
-            if isinstance(value, dict):
-                new_map = {}
-                for k, v in value.items():
-                    new_v = v
-                    if isinstance(k, str) and isinstance(v, dict):
-                        new_v = dict(v)
-                        if kind_sep and kind_sep in k:
-                            kind, name = k.split(kind_sep, 1)
-                        else:
-                            kind, name = "", k
-                        name = new_v.setdefault("name", name)
-                        disc = cls.get_class_discriminator()
-                        if kind and disc not in new_v:
-                            new_v[disc] = kind
-                        if update_key:
-                            k = name
-                    if k in new_map:
-                        raise ValueError(f"Key {k!r} already in validated map")
-                    new_map[k] = new_v
+        def validator(value: Any, handler: ModelWrapValidatorHandler, info: ValidationInfo) -> Any:
+            if not isinstance(value, dict):
+                return handler(value)
+            new_map = {}
+            for k, v in value.items():
+                new_v = v
+                if isinstance(k, str) and isinstance(v, dict):
+                    new_v = dict(v)
+                    if kind_sep and kind_sep in k:
+                        kind, name = k.split(kind_sep, 1)
+                    else:
+                        kind, name = "", k
+                    name = new_v.setdefault("name", name)
+                    disc = cls.get_class_discriminator()
+                    if kind and disc not in new_v:
+                        new_v[disc] = kind
+                new_v = cls.model_validate(new_v, context=info.context)
+                if update_key and new_v.name:
+                    k = new_v.name
+                if k in new_map:
+                    raise ValueError(f"Key {k!r} already in validated map")
+                new_map[k] = new_v
 
-                return new_map
-            return value
+            return handler(new_map)
 
-        return BeforeValidator(validator)
+        return WrapValidator(validator)

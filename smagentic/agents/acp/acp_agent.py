@@ -63,9 +63,12 @@ class AcpAgent(Agent):
         tool_server = await self.transport.get_tool_server(session)
 
         open_set: set[str] = {tb.name for tb in self.toolboxes if tb.default_open}
-        toolbox_tools = await get_toolbox_tools(self.toolboxes, open_set)
-        await tool_server.set_tools([*self.tools, *extra_tools, *toolbox_tools])
 
+        async def update_tools():
+            toolbox_tools = await get_toolbox_tools(self.toolboxes, open_set, update_tools)
+            await tool_server.set_tools([*self.tools, *extra_tools, *toolbox_tools])
+
+        await update_tools()
         new_messages = messages[session.messages_sent_count :]
         run_input = _format_messages(new_messages, prefix=self.system_prompt)
 

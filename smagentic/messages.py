@@ -3,7 +3,7 @@ from typing import Annotated, Any
 from pydantic import Field, PlainSerializer
 
 from smagentic.magic import MagicModel
-from smagentic.util import to_json_str
+from smagentic.util import to_json_str, uuid_str
 
 
 class Content(MagicModel):
@@ -15,7 +15,7 @@ class TextContent(Content):
 
 
 class ToolCall(Content):
-    id: str
+    id: str = Field(default_factory=uuid_str)
     name: str
     kwargs: dict[str, Any]
 
