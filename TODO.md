@@ -6,3 +6,4 @@
 - No error propagation from child to parent
   - If a spawned sub-workflow errors (`StopAction` with exception), the parent still gets unblocked and sees the results — but there's no built-in policy for "fail parent if any child fails."
   - USER: We can add an optional argument to `spawn_workflow` to indicate if errors should be passed along or fail the parent run.
+- USER: AcpAgent.close is unused outside of its test

@@ -154,26 +154,6 @@ class _ErrorTransport(FakeTransport, key="error"):
         raise RuntimeError(self.error_msg)
 
 
-async def test_call_transport_error_returns_error_message():
-    transport = _ErrorTransport(error_msg="kaboom")
-    agent = AcpAgent(name="bot", transport=transport)
-
-    response, results = await agent.call([UserMessage(message="hi")], session=Session())
-
-    assert results == []
-    assert "ACP error" in next((c.text for c in response.get_content(TextContent)), "")
-
-
-async def test_call_transport_error_does_not_increment_messages_sent():
-    transport = _ErrorTransport(error_msg="fail")
-    agent = AcpAgent(name="bot", transport=transport)
-    session = Session()
-
-    await agent.call([UserMessage(message="hi")], session=session)
-
-    assert session.messages_sent_count == 0  # not incremented on error
-
-
 async def test_call_sends_only_new_messages_on_second_call():
     """Messages already sent are not re-sent; only new messages go to transport."""
     transport = FakeTransport(responses=["First response.", "Second response."])

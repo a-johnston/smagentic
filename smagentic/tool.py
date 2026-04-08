@@ -87,6 +87,7 @@ class Tool(NamedMagicModel):
         func: ToolFn,
         name: str = "",
         return_to_workflow: bool = False,
+        changes_toolset: bool = False,
     ) -> Tool:
         """Build a Tool from a Python function using its signature and docstring. Supports Google-style docstrings.
         Args:
@@ -127,6 +128,7 @@ class Tool(NamedMagicModel):
             parameters=schema,
             handler=func,
             return_to_workflow=return_to_workflow,
+            changes_toolset=changes_toolset,
         )
 
 
@@ -141,8 +143,7 @@ def tool(name: str = "", return_to_workflow: bool = False) -> Callable[[ToolFn],
 def tool(
     f: ToolFn | None = None, *, name: str = "", return_to_workflow: bool = False
 ) -> Tool | Callable[[ToolFn], Tool]:
-    """Convenience wrapper for Tool.from_function which allows name and return_to_workflow to be
-    passed through the decorator."""
+    """Convenience wrapper for Tool.from_function which allows attributes to be set within the decorator."""
     if f:
         return Tool.from_function(f, name=name, return_to_workflow=return_to_workflow)
 
