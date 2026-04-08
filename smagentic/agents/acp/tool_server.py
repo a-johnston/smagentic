@@ -1,29 +1,18 @@
-"""In-process MCP server that exposes smagentic tools to ACP agents.
-
-The ToolServer is created per ACP session by the transport, which passes its URL
-to new_session(mcp_servers=[...]). The AcpAgent updates the tool set via set_tools()
-before each invocation. The MCP list_tools handler returns the current tool set,
-and call_tool dispatches to the corresponding smagentic Tool handler.
-
-Tools with return_to_workflow=True are captured out-of-band: the handler stores the
-result in exiting_results so the caller can detect workflow-exiting tool calls after
-the ACP prompt completes.
-"""
-
 import asyncio
 import contextlib
 import inspect
 import logging
-from dataclasses import dataclass
 from typing import Any
 
 import mcp.types as mcp_types
 import uvicorn
+from mcp import ServerSession
 from mcp.server.lowlevel.server import Server as McpServer
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
+from smagentic.messages import ToolCall, ToolResult
 from smagentic.tool import Tool
 
 log = logging.getLogger(__name__)
@@ -35,16 +24,6 @@ def _tool_to_mcp(tool: Tool) -> mcp_types.Tool:
         description=tool.description,
         inputSchema=tool.parameters,
     )
-
-
-@dataclass
-class ToolCallCapture:
-    """Captured result from a tool call, including the original Tool metadata."""
-
-    tool: Tool
-    arguments: dict[str, Any]
-    result: Any
-    error: Exception | None = None
 
 
 class ToolServer:
@@ -63,7 +42,13 @@ class ToolServer:
         self._serve_task: asyncio.Task[None] | None = None
         self._started = asyncio.Event()
         self.port: int | None = None
-        self._exiting_results: list[ToolCallCapture] = []
+        self._exiting_results: list[ToolResult] = []
+        self._server_session: ServerSession | None = None
+
+    def try_cache_session(self) -> None:
+        if not self._server_session:
+            with contextlib.suppress(LookupError):
+                self._server_session = self._mcp_server.request_context.session
 
     @property
     def url(self) -> str:
@@ -71,17 +56,36 @@ class ToolServer:
             raise RuntimeError("ToolServer not started")
         return f"http://127.0.0.1:{self.port}/mcp"
 
-    def set_tools(self, tools: list[Tool]) -> None:
-        """Replace the current tool set. Takes effect on next list_tools call."""
+    async def set_tools(self, tools: list[Tool]) -> None:
+        """Replace the current tool set. Takes effect on next list_tools call.
+
+        This is called outside of an MCP request context (before conn.prompt), so it
+        cannot send a list_changed notification. Use update_tools() from inside a
+        call_tool handler when the tool set changes mid-session.
+        """
         if self._exiting_results:
             log.warning("exiting_results present: get_exiting_results not called")
             self._exiting_results.clear()
         new_tools = {t.name: t for t in tools}
         if self._tools != new_tools:
             self._tools = new_tools
-            # TODO: Notify mcp client that tool list has changed
+            if self._server_session:
+                await self._server_session.send_tool_list_changed()
 
-    def get_exiting_tool_calls(self) -> list[ToolCallCapture]:
+    async def update_tools(self, tools: list[Tool]) -> None:
+        """Replace tool set and notify the MCP client of the change.
+
+        Must be called from within an MCP request handler (e.g. call_tool) so that
+        the server's request context is available for sending notifications.
+        """
+        self._tools = {t.name: t for t in tools}
+        try:
+            session = self._mcp_server.request_context.session
+            await session.send_tool_list_changed()
+        except LookupError:
+            log.debug("No MCP request context available for tool list changed notification")
+
+    def get_exiting_tool_calls(self) -> list[ToolResult]:
         """Return any captured exiting tool calls. This resets the internal state of the ToolServer
         such that each captured tool call is only returned once."""
         ret = self._exiting_results
@@ -91,12 +95,26 @@ class ToolServer:
     def _build_mcp_server(self) -> McpServer:
         server = McpServer("smagentic-tools")
 
+        # Advertise tools.listChanged capability so clients know to watch for notifications.
+        _orig_create_init = server.create_initialization_options
+
+        def _create_init_with_tools_changed(notification_options=None, **kwargs):
+            from mcp.server.lowlevel.server import NotificationOptions
+
+            opts = notification_options or NotificationOptions()
+            opts.tools_changed = True
+            return _orig_create_init(notification_options=opts, **kwargs)
+
+        server.create_initialization_options = _create_init_with_tools_changed  # type: ignore[assignment]
+
         @server.list_tools()
         async def list_tools() -> list[mcp_types.Tool]:
+            self.try_cache_session()
             return [_tool_to_mcp(t) for t in self._tools.values()]
 
         @server.call_tool()
         async def call_tool(name: str, arguments: dict[str, Any]) -> list[mcp_types.TextContent]:
+            self.try_cache_session()
             tool = self._tools.get(name)
             if tool is None:
                 raise ValueError(f"Unknown tool: {name}")
@@ -108,9 +126,13 @@ class ToolServer:
             except Exception:
                 raise
             if tool.return_to_workflow:
-                self._exiting_results.append(
-                    ToolCallCapture(tool=tool, arguments=arguments, result=result)
+                tool_result = ToolResult(
+                    tool_call=ToolCall(id="", name=name, kwargs=arguments),
+                    result=result,
+                    is_error=False,
+                    return_to_workflow=True,
                 )
+                self._exiting_results.append(tool_result)
             text = str(result) if result is not None else ""
             return [mcp_types.TextContent(type="text", text=text)]
 

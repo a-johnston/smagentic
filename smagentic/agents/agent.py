@@ -16,7 +16,7 @@ from smagentic.messages import (
 )
 from smagentic.providers import Provider
 from smagentic.tool import Tool
-from smagentic.toolbox import Toolbox, make_toolbox_tools
+from smagentic.toolbox import Toolbox, get_toolbox_tools
 from smagentic.util import partition
 
 log = logging.getLogger(__name__)
@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 class Agent(NamedMagicModel, abstract=True, default="common"):
     system_prompt: str = Field(default="")
     role: str = Field(default="")
+    tools: list[Tool] = Field(default_factory=list)
+    toolboxes: list[Toolbox] = Field(default_factory=list)
 
     def create_session(self) -> Session:
         return Session()
@@ -41,8 +43,6 @@ class Agent(NamedMagicModel, abstract=True, default="common"):
 
 class CommonAgent(Agent):
     provider: Provider
-    tools: list[Tool] = Field(default_factory=list)
-    toolboxes: list[Toolbox] = Field(default_factory=list)
 
     _tool_map: dict[str, Tool] | None = None
 
@@ -50,8 +50,7 @@ class CommonAgent(Agent):
         return [
             *self.tools,
             *extra_tools,
-            *[t for tb in self.toolboxes if tb.name in open_set for t in await tb.get_tools()],
-            *make_toolbox_tools(self.toolboxes, open_set),
+            *await get_toolbox_tools(self.toolboxes, open_set),
         ]
 
     async def call(

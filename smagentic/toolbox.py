@@ -26,6 +26,13 @@ class CommonToolbox(Toolbox):
         return self.tools
 
 
+async def get_toolbox_tools(toolboxes: list[Toolbox], open_set: set[str]) -> list[Tool]:
+    """Return tools from open toolboxes plus management tools (open/close)."""
+    opened_tools = [t for tb in toolboxes if tb.name in open_set for t in await tb.get_tools()]
+    management_tools = list(make_toolbox_tools(toolboxes, open_set))
+    return opened_tools + management_tools
+
+
 def _match(toolboxes: list[Toolbox], names: list[str]) -> set[str]:
     return {tb.name for tb in toolboxes if any(fnmatch(tb.name, p) for p in names)}
 

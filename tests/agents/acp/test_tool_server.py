@@ -2,7 +2,8 @@ import pytest
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from smagentic.agents.acp.tool_server import ToolCallCapture, ToolServer, _tool_to_mcp
+from smagentic.agents.acp.tool_server import ToolServer, _tool_to_mcp
+from smagentic.messages import ToolCall, ToolResult
 from smagentic.tool import Tool, tool
 
 
@@ -64,17 +65,16 @@ def test_tool_to_mcp_converts_schema():
     assert "message" in mcp_tool.inputSchema.get("properties", {})
 
 
-def test_set_tools_updates_tool_map():
+async def test_set_tools_updates_tool_map():
     server = ToolServer()
     echo = _make_echo_tool()
-    server.set_tools([echo])
+    await server.set_tools([echo])
     assert "echo" in server._tools
 
 
 def test_get_tool_calls_clears_exiting_results():
     server = ToolServer()
-    echo = _make_echo_tool()
-    capture = ToolCallCapture(tool=echo, arguments={}, result="old")
+    capture = ToolResult(tool_call=ToolCall(id="", name="echo", kwargs={}), result="old")
     server._exiting_results.append(capture)
     calls = server.get_exiting_tool_calls()
     assert server._exiting_results == []
@@ -115,7 +115,7 @@ async def test_close_clears_port():
 
 async def test_mcp_list_tools_via_http(running_server: ToolServer):
     echo = _make_echo_tool()
-    running_server.set_tools([echo])
+    await running_server.set_tools([echo])
 
     async with (
         streamable_http_client(running_server.url) as (read, write, _),
@@ -129,7 +129,7 @@ async def test_mcp_list_tools_via_http(running_server: ToolServer):
 
 async def test_mcp_call_tool_via_http(running_server: ToolServer):
     echo = _make_echo_tool()
-    running_server.set_tools([echo])
+    await running_server.set_tools([echo])
 
     async with (
         streamable_http_client(running_server.url) as (read, write, _),
@@ -143,7 +143,7 @@ async def test_mcp_call_tool_via_http(running_server: ToolServer):
 
 
 async def test_mcp_call_unknown_tool_returns_error(running_server: ToolServer):
-    running_server.set_tools([])
+    await running_server.set_tools([])
 
     async with (
         streamable_http_client(running_server.url) as (read, write, _),
@@ -156,7 +156,7 @@ async def test_mcp_call_unknown_tool_returns_error(running_server: ToolServer):
 
 async def test_exiting_tool_captures_result(running_server: ToolServer):
     exit_tool = _make_exit_tool()
-    running_server.set_tools([exit_tool])
+    await running_server.set_tools([exit_tool])
 
     async with (
         streamable_http_client(running_server.url) as (read, write, _),
@@ -167,17 +167,28 @@ async def test_exiting_tool_captures_result(running_server: ToolServer):
         assert not result.isError
 
     assert len(running_server._exiting_results) == 1
-    capture = running_server._exiting_results[0]
-    assert capture.tool.name == "transition"
-    assert capture.result == "done"
-    assert capture.error is None
+    tool_result = running_server._exiting_results[0]
+    assert tool_result.tool_call.name == "transition"
+    assert tool_result.result == "done"
+    assert not tool_result.is_error
+
+
+async def test_tools_changed_capability_advertised(running_server: ToolServer):
+    """The server should advertise tools.listChanged so clients know to expect notifications."""
+    async with (
+        streamable_http_client(running_server.url) as (read, write, _),
+        ClientSession(read, write) as session,
+    ):
+        result = await session.initialize()
+        assert result.capabilities.tools is not None
+        assert result.capabilities.tools.listChanged is True
 
 
 async def test_exiting_tool_error_not_captured(running_server: ToolServer):
     """An exiting tool that raises should NOT be recorded as an exit."""
     fail = _make_failing_tool()
     fail.return_to_workflow = True
-    running_server.set_tools([fail])
+    await running_server.set_tools([fail])
 
     async with (
         streamable_http_client(running_server.url) as (read, write, _),

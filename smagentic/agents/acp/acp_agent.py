@@ -5,7 +5,7 @@ from typing import Self
 
 from pydantic import model_validator
 
-from smagentic.agents.acp.tool_server import ToolCallCapture
+from smagentic.agents.acp.tool_server import ToolServer
 from smagentic.agents.acp.transport import AcpTransport
 from smagentic.agents.agent import Agent
 from smagentic.agents.session import Session
@@ -13,12 +13,12 @@ from smagentic.messages import (
     AssistantMessage,
     Message,
     TextContent,
-    ToolCall,
     ToolMessage,
     ToolResult,
     UserMessage,
 )
 from smagentic.tool import Tool
+from smagentic.toolbox import Toolbox, get_toolbox_tools
 
 log = logging.getLogger(__name__)
 
@@ -40,21 +40,42 @@ def _format_messages(messages: Sequence[Message], prefix: str = "") -> str:
     return "\n\n".join(p for p in parts if p)
 
 
-def _capture_to_result(capture: ToolCallCapture, call_id: str) -> ToolResult:
-    """Convert a ToolCallCapture from the ToolServer into a smagentic ToolResult."""
-    tool_call = ToolCall(id=call_id, name=capture.tool.name, kwargs=capture.arguments)
-    if capture.error is not None:
-        return ToolResult(
-            tool_call=tool_call,
-            result=f"Error: {capture.error}",
-            is_error=True,
-            return_to_workflow=capture.tool.return_to_workflow,
-        )
-    return ToolResult(
-        tool_call=tool_call,
-        result=capture.result,
-        return_to_workflow=capture.tool.return_to_workflow,
-    )
+_MANAGEMENT_TOOL_NAMES = {"open_toolboxes", "close_toolboxes"}
+
+
+def _wrap_management_tools(
+    all_tools: list[Tool],
+    base_tools: list[Tool],
+    toolboxes: list[Toolbox],
+    open_set: set[str],
+    tool_server: ToolServer,
+) -> list[Tool]:
+    """Wrap open/close toolbox handlers so they refresh the ToolServer after mutation.
+
+    When the ACP process calls open_toolboxes or close_toolboxes via MCP call_tool,
+    the wrapper: (1) runs the original handler (mutates open_set), (2) recomputes the
+    full tool list, (3) calls tool_server.update_tools which sends a list_changed
+    notification through the MCP request context.
+    """
+    result: list[Tool] = []
+    for t in all_tools:
+        if t.name in _MANAGEMENT_TOOL_NAMES:
+            original_handler = t.get_callable()
+
+            async def _wrapped(_handler=original_handler, **kwargs) -> str:
+                output = await _handler(**kwargs)
+                toolbox_tools = await get_toolbox_tools(toolboxes, open_set)
+                new_tools = [*base_tools, *toolbox_tools]
+                new_tools = _wrap_management_tools(
+                    new_tools, base_tools, toolboxes, open_set, tool_server
+                )
+                await tool_server.update_tools(new_tools)
+                return output
+
+            result.append(t.model_copy(update={"handler": _wrapped}))
+        else:
+            result.append(t)
+    return result
 
 
 class AcpAgent(Agent):
@@ -78,7 +99,18 @@ class AcpAgent(Agent):
         session = session or Session()
 
         tool_server = await self.transport.get_tool_server(session)
-        tool_server.set_tools(list(extra_tools))
+
+        open_set: set[str] = {tb.name for tb in self.toolboxes if tb.default_open}
+        base_tools = [*self.tools, *extra_tools]
+        toolbox_tools = await get_toolbox_tools(self.toolboxes, open_set)
+        all_tools = [*base_tools, *toolbox_tools]
+
+        if self.toolboxes:
+            all_tools = _wrap_management_tools(
+                all_tools, base_tools, self.toolboxes, open_set, tool_server
+            )
+
+        await tool_server.set_tools(all_tools)
 
         new_messages = messages[session.messages_sent_count :]
         run_input = _format_messages(new_messages, prefix=self.system_prompt)
@@ -93,12 +125,4 @@ class AcpAgent(Agent):
         messages.append(response)
         session.messages_sent_count = len(messages)
 
-        # Check for workflow-exiting tool calls that were captured by the ToolServer
-        exiting_results = tool_server.get_exiting_tool_calls()
-        if exiting_results:
-            results = [
-                _capture_to_result(cap, f"acp-mcp-{i}") for i, cap in enumerate(exiting_results)
-            ]
-            return response, results
-
-        return response, []
+        return response, tool_server.get_exiting_tool_calls()

@@ -1,7 +1,7 @@
 from smagentic.agents import CommonAgent
 from smagentic.messages import AssistantMessage, TextContent, ToolCall, UserMessage
 from smagentic.tool import Tool, tool
-from smagentic.toolbox import CommonToolbox, Toolbox, make_toolbox_tools
+from smagentic.toolbox import CommonToolbox, Toolbox, get_toolbox_tools, make_toolbox_tools
 from tests.helpers import MockProvider
 
 
@@ -82,6 +82,32 @@ def test_open_toolboxes_docstring_lists_only_closed():
     assert "open_tb" not in open_tool.description
     assert "open_tb" in close_tool.description
     assert "closed_tb" not in close_tool.description
+
+
+async def test_get_toolbox_tools_open():
+    @tool
+    def work() -> str:
+        return "done"
+
+    tb = CommonToolbox(name="tb", description="tools", tools=[work])
+    result = await get_toolbox_tools([tb], {"tb"})
+    names = {t.name for t in result}
+    assert "work" in names
+    assert "close_toolboxes" in names
+    assert "open_toolboxes" not in names  # nothing to open
+
+
+async def test_get_toolbox_tools_closed():
+    @tool
+    def work() -> str:
+        return "done"
+
+    tb = CommonToolbox(name="tb", description="tools", tools=[work])
+    result = await get_toolbox_tools([tb], set())
+    names = {t.name for t in result}
+    assert "work" not in names
+    assert "open_toolboxes" in names
+    assert "close_toolboxes" not in names
 
 
 # ---------------------------------------------------------------------------

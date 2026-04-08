@@ -2,7 +2,7 @@ from pydantic import Field, PrivateAttr
 
 from smagentic.agents import Session
 from smagentic.agents.acp.acp_agent import AcpAgent, _format_messages
-from smagentic.agents.acp.tool_server import ToolCallCapture, ToolServer
+from smagentic.agents.acp.tool_server import ToolServer
 from smagentic.agents.acp.transport import AcpTransport
 from smagentic.messages import (
     AssistantMessage,
@@ -14,6 +14,7 @@ from smagentic.messages import (
     UserMessage,
 )
 from smagentic.tool import Tool, tool
+from smagentic.toolbox import CommonToolbox
 
 
 class FakeTransport(AcpTransport):
@@ -23,7 +24,7 @@ class FakeTransport(AcpTransport):
 
     _calls: list[tuple[str, Session]] = PrivateAttr(default_factory=list)
     _closed: bool = PrivateAttr(default=False)
-    _exiting_results: list[ToolCallCapture] = PrivateAttr(default_factory=list)
+    _exiting_results: list[ToolResult] = PrivateAttr(default_factory=list)
     _tool_server: ToolServer = PrivateAttr(default_factory=ToolServer)
 
     async def create_session(self) -> Session:
@@ -57,9 +58,6 @@ def _make_transition_tool() -> Tool:
     return transition
 
 
-# -- _format_messages tests --
-
-
 def test_format_messages_user_message():
     msgs = [UserMessage(message="Hello")]
     assert _format_messages(msgs) == "User: Hello"
@@ -86,9 +84,6 @@ def test_format_messages_tool_message():
 def test_format_messages_skips_empty_assistant():
     msgs = [AssistantMessage()]
     assert _format_messages(msgs) == ""
-
-
-# -- AcpAgent.call() tests --
 
 
 async def test_call_no_exiting_results_returns_message_and_empty_list():
@@ -121,7 +116,7 @@ async def test_call_pushes_tools_to_transport():
 class _ExitingTransport(FakeTransport, key="exiting"):
     """FakeTransport that simulates exiting results after run()."""
 
-    _capture: ToolCallCapture | None = PrivateAttr(default=None)
+    _capture: ToolResult | None = PrivateAttr(default=None)
 
     async def run(self, input: str, session: Session) -> str:
         result = await super().run(input, session)
@@ -134,10 +129,10 @@ async def test_call_with_exiting_result_returns_tool_results():
     """When the ToolServer captures a return_to_workflow call, it surfaces as ToolResult."""
     transition_tool = _make_transition_tool()
     transport = _ExitingTransport(responses=["Transitioning now."])
-    transport._capture = ToolCallCapture(
-        tool=transition_tool,
-        arguments={"state": "done"},
+    transport._capture = ToolResult(
+        tool_call=ToolCall(id="", name="transition", kwargs={"state": "done"}),
         result="done",
+        return_to_workflow=True,
     )
 
     agent = AcpAgent(name="bot", transport=transport)
@@ -150,27 +145,6 @@ async def test_call_with_exiting_result_returns_tool_results():
     assert results[0].return_to_workflow is True
     assert results[0].tool_call.name == "transition"
     assert results[0].result == "done"
-
-
-async def test_call_exiting_result_with_error():
-    """ToolCallCapture with an error is surfaced as an error ToolResult."""
-    transition_tool = _make_transition_tool()
-    transport = _ExitingTransport(responses=["Trying."])
-    transport._capture = ToolCallCapture(
-        tool=transition_tool,
-        arguments={"state": "done"},
-        result=None,
-        error=ValueError("kaboom"),
-    )
-
-    agent = AcpAgent(name="bot", transport=transport)
-    response, results = await agent.call(
-        [UserMessage(message="go")], transition_tool, session=Session()
-    )
-
-    assert len(results) == 1
-    assert results[0].is_error is True
-    assert "kaboom" in results[0].result
 
 
 class _ErrorTransport(FakeTransport, key="error"):
@@ -238,3 +212,58 @@ async def test_close_delegates_to_transport():
     agent = AcpAgent(name="bot", transport=transport)
     await agent.close()
     assert transport._closed is True
+
+
+def _make_work_tool() -> Tool:
+    @tool
+    def work() -> str:
+        """Do work."""
+        return "done"
+
+    return work
+
+
+async def test_call_pushes_toolbox_tools_when_default_open():
+    work_tool = _make_work_tool()
+    toolbox = CommonToolbox(name="tb", description="tools", tools=[work_tool], default_open=True)
+    transport = FakeTransport(responses=["ok"])
+    agent = AcpAgent(name="bot", transport=transport, toolboxes=[toolbox])
+
+    session = agent.create_session()
+    await agent.call([UserMessage(message="go")], session=session)
+    tool_server = await agent.transport.get_tool_server(session)
+
+    assert "work" in tool_server._tools
+    assert "close_toolboxes" in tool_server._tools
+    assert "open_toolboxes" not in tool_server._tools  # nothing to open
+
+
+async def test_call_toolbox_closed_only_has_management_tool():
+    work_tool = _make_work_tool()
+    toolbox = CommonToolbox(name="tb", description="tools", tools=[work_tool], default_open=False)
+    transport = FakeTransport(responses=["ok"])
+    agent = AcpAgent(name="bot", transport=transport, toolboxes=[toolbox])
+
+    session = agent.create_session()
+    await agent.call([UserMessage(message="go")], session=session)
+    tool_server = await agent.transport.get_tool_server(session)
+
+    assert "work" not in tool_server._tools
+    assert "open_toolboxes" in tool_server._tools
+    assert "close_toolboxes" not in tool_server._tools
+
+
+async def test_call_includes_base_tools_and_toolbox_tools():
+    work_tool = _make_work_tool()
+    toolbox = CommonToolbox(name="tb", description="tools", tools=[work_tool], default_open=True)
+    transition_tool = _make_transition_tool()
+    transport = FakeTransport(responses=["ok"])
+    agent = AcpAgent(name="bot", transport=transport, tools=[transition_tool], toolboxes=[toolbox])
+
+    session = agent.create_session()
+    await agent.call([UserMessage(message="go")], session=session)
+    tool_server = await agent.transport.get_tool_server(session)
+
+    assert "transition" in tool_server._tools
+    assert "work" in tool_server._tools
+    assert "close_toolboxes" in tool_server._tools
