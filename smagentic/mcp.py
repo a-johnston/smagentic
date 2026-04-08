@@ -10,7 +10,7 @@ from pydantic import Field
 
 from smagentic.magic import MagicModel
 from smagentic.tool import Tool
-from smagentic.toolbox import Toolbox
+from smagentic.toolboxes import Toolbox
 
 log = logging.getLogger(__name__)
 

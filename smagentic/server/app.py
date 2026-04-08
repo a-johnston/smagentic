@@ -14,7 +14,7 @@ from smagentic.mcp import McpToolbox
 from smagentic.runner import Runner
 from smagentic.server import routes
 from smagentic.store import MemoryTaskStore, SqliteTaskStore, TaskStore
-from smagentic.toolbox import Toolbox
+from smagentic.toolboxes import Toolbox
 
 log = logging.getLogger(__name__)
 

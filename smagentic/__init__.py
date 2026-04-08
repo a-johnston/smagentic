@@ -16,5 +16,5 @@ from smagentic.task import (
 )
 from smagentic.tool import Tool
 from smagentic.mcp import McpToolbox
-from smagentic.toolbox import CommonToolbox, Toolbox
+from smagentic.toolboxes import CommonToolbox, Toolbox
 from smagentic.workflows import Workflow

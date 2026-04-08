@@ -14,7 +14,7 @@ from smagentic.messages import (
     UserMessage,
 )
 from smagentic.tool import Tool, tool
-from smagentic.toolbox import CommonToolbox
+from smagentic.toolboxes import CommonToolbox
 
 
 class FakeTransport(AcpTransport):

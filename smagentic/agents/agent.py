@@ -16,7 +16,7 @@ from smagentic.messages import (
 )
 from smagentic.providers import Provider
 from smagentic.tool import Tool
-from smagentic.toolbox import Toolbox, get_toolbox_tools
+from smagentic.toolboxes import Toolbox, get_toolbox_tools
 from smagentic.util import partition
 
 log = logging.getLogger(__name__)

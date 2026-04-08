@@ -1,7 +1,7 @@
 from smagentic.agents import CommonAgent
 from smagentic.messages import AssistantMessage, TextContent, ToolCall, UserMessage
 from smagentic.tool import Tool, tool
-from smagentic.toolbox import CommonToolbox, Toolbox, get_toolbox_tools, make_toolbox_tools
+from smagentic.toolboxes import CommonToolbox, Toolbox, get_toolbox_tools, make_toolbox_tools
 from tests.helpers import MockProvider
 
 

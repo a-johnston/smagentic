@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from smagentic.runner import Runner
     from smagentic.store.store import TaskStore
     from smagentic.task import PendingTaskStep
-    from smagentic.toolbox import Toolbox
+    from smagentic.toolboxes import Toolbox
     from smagentic.workflows.workflow import Workflow
 
 

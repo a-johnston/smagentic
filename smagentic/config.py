@@ -8,7 +8,7 @@ from smagentic.agents import Agent
 from smagentic.magic import MagicModel
 from smagentic.providers import Provider
 from smagentic.tool import Tool
-from smagentic.toolbox import Toolbox
+from smagentic.toolboxes import Toolbox
 from smagentic.util import load_file, merge
 from smagentic.workflows import Workflow
 

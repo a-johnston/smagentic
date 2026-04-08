@@ -17,7 +17,7 @@ from smagentic.messages import (
     UserMessage,
 )
 from smagentic.tool import Tool
-from smagentic.toolbox import get_toolbox_tools
+from smagentic.toolboxes import get_toolbox_tools
 
 log = logging.getLogger(__name__)
 
