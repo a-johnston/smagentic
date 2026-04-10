@@ -1,26 +1,27 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
 from acp.interfaces import PermissionOption, ToolCallUpdate
 from acp.schema import (
     AllowedOutcome,
     DeniedOutcome,
     PermissionOptionKind,
-    RequestPermissionResponse,
 )
+from acp.schema import ToolKind as AcpToolKind
 
+from smagentic.agents.acp.client import _map_tool_kind
 from smagentic.agents.acp.transport import AcpClient, StdioAcpTransport
 from smagentic.agents.session import Session
 from smagentic.context import AppContext, TaskContext, use_app_context, use_task_context
 from smagentic.permissions import (
-    ExecutePermission,
+    LabeledPermission,
+    Permission,
     PermissionResponse,
     Permissions,
-    ReadPermission,
+    ToolKind,
+    ToolKindRule,
 )
-from smagentic.task import InitialTaskStep
-from smagentic.tool import ToolKind
+from smagentic.task import PendingTaskStep, Task
 
 _spawn_agent_process = "smagentic.agents.acp.transport.spawn_agent_process"
 
@@ -42,8 +43,8 @@ def _make_spawn_cm(conn: MagicMock) -> MagicMock:
     return cm
 
 
-def _make_task():
-    return InitialTaskStep.create("test", "msg").next_task("state")
+def _make_task() -> Task[PendingTaskStep]:
+    return Task.create("test", "msg").map_step(lambda s: s.next_step("state"))
 
 
 def test_stdio_transport_type_discriminator():
@@ -137,43 +138,23 @@ def _make_permission_options(*kinds: PermissionOptionKind) -> list[PermissionOpt
     ]
 
 
-async def test_collector_without_handler_raises():
-    with pytest.raises(NotImplementedError):
-        await AcpClient().request_permission(options=[], session_id="s", tool_call=MagicMock())
-
-
-async def test_collector_calls_permission_handler():
-    expected = RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
-    handler = AsyncMock(return_value=expected)
-    collector = AcpClient(permission_handler=handler)
-    options = _make_permission_options("allow_once")
-    tool_call = MagicMock(spec=ToolCallUpdate)
-
-    result = await collector.request_permission(options, session_id="s", tool_call=tool_call)
-
-    handler.assert_awaited_once_with(options, "s", tool_call)
-    assert result is expected
-
-
 def _make_options(*kinds: PermissionOptionKind) -> list[PermissionOption]:
     return [PermissionOption(kind=k, name=k.replace("_", " "), option_id=f"opt-{k}") for k in kinds]
 
 
-def _make_tool_call_update(tool_call_id: str = "tc-1", kind: str = "execute") -> MagicMock:
-    return MagicMock(spec=ToolCallUpdate, tool_call_id=tool_call_id, kind=kind)
+def _make_tool_call_update(
+    tool_call_id: str = "tc-1", kind: AcpToolKind = "execute"
+) -> ToolCallUpdate:
+    return ToolCallUpdate(tool_call_id=tool_call_id, kind=kind)
 
 
 async def test_map_tool_kind_known():
-    from smagentic.agents.acp.transport import _map_tool_kind
-
     assert _map_tool_kind("read") == ToolKind.Read
     assert _map_tool_kind("execute") == ToolKind.Execute
     assert _map_tool_kind("edit") == ToolKind.Edit
 
 
 async def test_map_tool_kind_unknown_maps_to_other():
-    from smagentic.agents.acp.transport import _map_tool_kind
-
     assert _map_tool_kind("think") == ToolKind.Other
     assert _map_tool_kind("switch_mode") == ToolKind.Other
     assert _map_tool_kind(None) == ToolKind.Other
@@ -184,135 +165,119 @@ async def test_handle_permission_no_policy_creates_pending_prompt():
     in AppContext and awaits resolution."""
     task = _make_task()
     app_ctx = AppContext.create()
+    task_ctx = TaskContext(task=task, role="agent")
 
-    transport = StdioAcpTransport(command=["x"])
+    client = AcpClient()
     options = _make_options("allow_once")
     tool_call = _make_tool_call_update("tc-1", "execute")
 
-    with use_app_context(app_ctx):
-        use_task_context(TaskContext(task=task, role="agent"))
-        try:
-            handler_task = asyncio.create_task(
-                transport._handle_permission(options, "s1", tool_call)
+    with use_app_context(app_ctx), use_task_context(task_ctx):
+        handler_task = asyncio.create_task(client.request_permission(options, "s1", tool_call))
+        await asyncio.sleep(0)
+
+        # A pending permission should have been registered
+        assert len(app_ctx.pending_permissions) == 1
+        prompt = next(iter(app_ctx.pending_permissions.values()))
+        assert any(isinstance(r, ToolKindRule) for r in prompt.request.permission.rules)
+        assert prompt._future is not None
+
+        # Resolve the permission
+        prompt._future.set_result(
+            PermissionResponse(
+                permission=LabeledPermission(permission=prompt.request.permission, allowed=True),
+                persist=False,
             )
-            await asyncio.sleep(0)
+        )
+        result = await handler_task
+        assert isinstance(result.outcome, AllowedOutcome)
 
-            # A pending permission should have been registered
-            assert len(app_ctx.pending_permissions) == 1
-            prompt = next(iter(app_ctx.pending_permissions.values()))
-            assert isinstance(prompt.permission, ExecutePermission)
-            assert prompt.future is not None
-
-            # Resolve the permission
-            prompt.future.set_result(
-                PermissionResponse(permission=prompt.permission, allowed=True, persist=False)
-            )
-            result = await handler_task
-            assert isinstance(result.outcome, AllowedOutcome)
-
-            # Prompt should be cleaned up
-            assert len(app_ctx.pending_permissions) == 0
-        finally:
-            use_task_context(None)
+        # Prompt should be cleaned up
+        assert len(app_ctx.pending_permissions) == 0
 
 
-async def test_handle_permission_deny_returns_denied():
+async def test_handle_permission_request_deny_returns_denied():
     """Denying a permission via future returns DeniedOutcome to ACP."""
     task = _make_task()
     app_ctx = AppContext.create()
+    task_ctx = TaskContext(task=task, role="agent")
 
-    transport = StdioAcpTransport(command=["x"])
+    client = AcpClient()
     options = _make_options("allow_once", "reject_once")
     tool_call = _make_tool_call_update("tc-2", "execute")
 
-    with use_app_context(app_ctx):
-        use_task_context(TaskContext(task=task, role="agent"))
-        try:
-            handler_task = asyncio.create_task(
-                transport._handle_permission(options, "s1", tool_call)
-            )
-            await asyncio.sleep(0)
+    with use_app_context(app_ctx), use_task_context(task_ctx):
+        handler_task = asyncio.create_task(client.request_permission(options, "s1", tool_call))
+        await asyncio.sleep(0)
 
-            prompt = next(iter(app_ctx.pending_permissions.values()))
-            assert prompt.future is not None
-            prompt.future.set_result(
-                PermissionResponse(permission=prompt.permission, allowed=False, persist=False)
+        prompt = next(iter(app_ctx.pending_permissions.values()))
+        assert prompt._future is not None
+        prompt._future.set_result(
+            PermissionResponse(
+                permission=LabeledPermission(permission=prompt.request.permission, allowed=False),
+                persist=False,
             )
-            result = await handler_task
-            assert isinstance(result.outcome, DeniedOutcome)
-        finally:
-            use_task_context(None)
+        )
+        result = await handler_task
+        assert isinstance(result.outcome, DeniedOutcome)
 
 
 async def test_handle_permission_policy_allow_skips_prompt():
     """When the task's accumulated permissions match, no prompt is created."""
     task = _make_task()
-    task.role_permissions["agent"] = Permissions(permissions=[ReadPermission(allowed=True)])
-    app_ctx = AppContext.create()
+    task.role_permissions["agent"] = Permissions(
+        permissions=[
+            LabeledPermission(
+                permission=Permission.from_rules(ToolKindRule(kind=ToolKind.Read)),
+                allowed=True,
+            )
+        ]
+    )
 
-    transport = StdioAcpTransport(command=["x"])
+    client = AcpClient()
     options = _make_options("allow_once", "reject_once")
     tool_call = _make_tool_call_update("tc-1", "read")
 
-    with use_app_context(app_ctx):
-        use_task_context(TaskContext(task=task, role="agent"))
-        try:
-            result = await transport._handle_permission(options, "s1", tool_call)
-            assert isinstance(result.outcome, AllowedOutcome)
-            assert len(app_ctx.pending_permissions) == 0
-        finally:
-            use_task_context(None)
+    with use_task_context(TaskContext(task=task, role="agent")):
+        result = await client.request_permission(options, "s1", tool_call)
+        assert isinstance(result.outcome, AllowedOutcome)
 
 
 async def test_handle_permission_policy_deny_skips_prompt():
     """When the task's accumulated permissions deny, no prompt is created."""
     task = _make_task()
-    task.role_permissions["agent"] = Permissions(permissions=[ExecutePermission(allowed=False)])
-    app_ctx = AppContext.create()
+    permission = Permission.from_rules(ToolKindRule(kind=ToolKind.Execute))
+    task.role_permissions["agent"] = Permissions(permissions=[permission.label(allowed=False)])
 
-    transport = StdioAcpTransport(command=["x"])
+    client = AcpClient()
     options = _make_options("allow_once", "reject_once")
     tool_call = _make_tool_call_update("tc-1", "execute")
 
-    with use_app_context(app_ctx):
-        use_task_context(TaskContext(task=task, role="agent"))
-        try:
-            result = await transport._handle_permission(options, "s1", tool_call)
-            assert isinstance(result.outcome, DeniedOutcome)
-            assert len(app_ctx.pending_permissions) == 0
-        finally:
-            use_task_context(None)
+    with use_task_context(TaskContext(task=task, role="agent")):
+        result = await client.request_permission(options, "s1", tool_call)
+        assert isinstance(result.outcome, DeniedOutcome)
 
 
 async def test_handle_permission_persist_adds_to_task():
     """When persist=True in the response, the permission is added to the task."""
     task = _make_task()
     app_ctx = AppContext.create()
+    task_ctx = TaskContext(task=task, role="agent")
 
-    transport = StdioAcpTransport(command=["x"])
+    client = AcpClient()
     options = _make_options("allow_once")
     tool_call = _make_tool_call_update("tc-1", "execute")
 
-    with use_app_context(app_ctx):
-        use_task_context(TaskContext(task=task, role="agent"))
-        try:
-            handler_task = asyncio.create_task(
-                transport._handle_permission(options, "s1", tool_call)
-            )
-            await asyncio.sleep(0)
+    with use_app_context(app_ctx), use_task_context(task_ctx):
+        handler_task = asyncio.create_task(client.request_permission(options, "s1", tool_call))
+        await asyncio.sleep(0)
 
-            prompt = next(iter(app_ctx.pending_permissions.values()))
-            assert prompt.future is not None
-            prompt.future.set_result(
-                PermissionResponse(permission=prompt.permission, allowed=True, persist=True)
-            )
-            await handler_task
+        prompt = next(iter(app_ctx.pending_permissions.values()))
+        assert prompt._future is not None
+        prompt._future.set_result(prompt.request.respond(allowed=True, persist=True))
+        await handler_task
 
-            # Permission should be persisted on the task
-            assert "agent" in task.role_permissions
-            perms = task.role_permissions["agent"].permissions
-            assert len(perms) == 1
-            assert isinstance(perms[0], ExecutePermission)
-            assert perms[0].allowed is True
-        finally:
-            use_task_context(None)
+        # Permission should be persisted on the task
+        assert "agent" in task.role_permissions
+        perms = task.role_permissions["agent"].permissions
+        assert len(perms) == 1
+        assert perms[0].allowed is True

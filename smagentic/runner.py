@@ -9,13 +9,13 @@ from pydantic import Field, PrivateAttr
 from smagentic.actions import Action, AnyAction, NextAction, StopAction
 from smagentic.context import (
     AppContext,
-    require_app_context,
+    get_app_context,
     try_get_app_context,
     use_app_context,
 )
 from smagentic.magic import MagicModel
 from smagentic.queue import MemoryStateQueue, StateQueue
-from smagentic.task import InitialTaskStep, PendingTaskStep
+from smagentic.task import PendingTaskStep, Task
 from smagentic.workflows import Workflow
 
 log = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ class Worker:
         self,
         queue: StateQueue,
         results: asyncio.Queue[Action | None],
-        blocked: dict[str, PendingTaskStep],
+        blocked: dict[str, Task[PendingTaskStep]],
     ):
         self.queue = queue
         self.results = results
@@ -44,17 +44,17 @@ class Worker:
             finally:
                 await self.queue.mark_done(task)
 
-    async def _process(self, task: PendingTaskStep) -> None:
-        app_ctx = require_app_context()
+    async def _process(self, task: Task[PendingTaskStep]) -> None:
+        app_ctx = get_app_context()
 
-        if task.dependencies:
+        if task.step.dependencies:
             if not app_ctx.store:
                 log.warning(
                     "Task step %s blocked on spawned tasks but no store is configured", task.task_id
                 )
                 resolved = None
             else:
-                resolved = await app_ctx.store.resolve_spawns(task.dependencies)
+                resolved = await app_ctx.store.resolve_spawns(task.step.dependencies)
             if resolved is None:
                 self.blocked[task.task_id] = task
                 return
@@ -67,8 +67,8 @@ class Worker:
         except KeyError as exc:
             msg = f"[{task.task_id}] Unknown workflow '{task.workflow_name}'"
             log.error(msg)
-            finalized = task.finalize(msg, exception=exc)
-            await self.results.put(StopAction(task=finalized))
+            finalized_step = task.step.finalize(msg, exception=exc)
+            await self.results.put(StopAction(task=task.with_step(finalized_step)))
             return
 
         action = await workflow.process_step(task)
@@ -88,7 +88,7 @@ class Runner(MagicModel):
     _action_queue: asyncio.Queue[Action | None] = PrivateAttr(default_factory=asyncio.Queue)
     _listeners: list[asyncio.Queue[Action | None]] = PrivateAttr(default_factory=list)
     _collector_task: asyncio.Task[None] | None = PrivateAttr(default=None)
-    _blocked: dict[str, PendingTaskStep] = PrivateAttr(default_factory=dict)
+    _blocked: dict[str, Task[PendingTaskStep]] = PrivateAttr(default_factory=dict)
     _exit_stack: ExitStack = PrivateAttr(default_factory=ExitStack)
 
     async def __aenter__(self) -> Runner:
@@ -108,7 +108,7 @@ class Runner(MagicModel):
             return self
         if app_context:
             self._exit_stack.enter_context(use_app_context(app_context))
-        app_context = require_app_context()
+        app_context = get_app_context()
         for _ in range(self.num_workers):
             worker = Worker(
                 queue=self.queue,
@@ -141,7 +141,7 @@ class Runner(MagicModel):
                 completed_id = action.task.task_id
                 to_requeue: list[str] = []
                 for blocked_id, blocked_task in self._blocked.items():
-                    if completed_id in blocked_task.dependencies:
+                    if completed_id in blocked_task.step.dependencies:
                         to_requeue.append(blocked_id)
                 for blocked_id in to_requeue:
                     task = self._blocked.pop(blocked_id)
@@ -209,7 +209,7 @@ class Runner(MagicModel):
 
         return _gen()
 
-    async def submit(self, task: PendingTaskStep) -> asyncio.Future[Action]:
+    async def submit(self, task: Task[PendingTaskStep]) -> asyncio.Future[Action]:
         if not self.started:
             raise ValueError("Runner not started")
         future: asyncio.Future[Action] = asyncio.get_running_loop().create_future()
@@ -224,10 +224,8 @@ class Runner(MagicModel):
         message: str,
         context: dict[str, Any] | None = None,
     ) -> str:
-        initial = InitialTaskStep.create(
-            workflow_name=workflow.name, message=message, context=context
-        )
-        task = workflow.process_initial_step(initial)
+        task = Task.create(workflow_name=workflow.name, message=message, context=context)
+        task = task.with_step(workflow.process_initial_step(task.step))
         await self.submit(task)
         return task.task_id
 

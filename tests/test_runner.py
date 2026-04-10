@@ -2,7 +2,7 @@ import pytest
 
 from smagentic import CommonAgent, Runner
 from smagentic.actions import NextAction, PendingAction, StopAction
-from smagentic.task import InitialTaskStep
+from smagentic.task import Task
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState, UserState
 from tests.helpers import MockProvider, make_transition_response, runner_in_context
 
@@ -22,10 +22,8 @@ async def test_single_state_to_terminal():
     result = await Runner().run(workflow, "Do something")
 
     assert isinstance(result, StopAction)
-    assert result.task.message == "done"
-    assert result.task.step == 2
-    assert result.task.previous.message == "Here is the output"
-    assert result.task.previous.step == 1
+    assert result.task.step.message == "done"
+    assert result.task.step.previous.message == "Here is the output"
 
 
 @pytest.mark.asyncio
@@ -60,8 +58,7 @@ async def test_revision_cycle():
     result = await Runner().run(workflow, "Do something")
 
     assert isinstance(result, StopAction)
-    assert result.task.step == 5
-    assert result.task.previous.message == "Approved: revised code"
+    assert result.task.step.previous.message == "Approved: revised code"
 
 
 @pytest.mark.asyncio
@@ -78,7 +75,7 @@ async def test_run_returns_stop_action():
     )
     result = await Runner().run(workflow, "go")
     assert isinstance(result, StopAction)
-    assert result.task.message == ""
+    assert result.task.step.message == ""
 
 
 @pytest.mark.asyncio
@@ -112,15 +109,15 @@ async def test_runner_actions_iterator():
             "done": TerminalState(),
         },
     )
-    initial = InitialTaskStep.create(workflow_name=workflow.name, message="go")
-    pending_step = workflow.process_initial_step(initial)
+    task = Task.create(workflow_name=workflow.name, message="go")
+    pending_task = task.with_step(workflow.process_initial_step(task.step))
 
     async with runner_in_context(workflow) as app_ctx:
         runner = app_ctx.runner
         listener_a = runner.actions(StopAction)
         listener_b = runner.actions()
         listener_c = runner.actions((NextAction, StopAction))
-        future = await runner.submit(pending_step)
+        future = await runner.submit(pending_task)
         last_action = await future
 
     seen_a = [action async for action in listener_a]

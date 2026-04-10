@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, ClassVar
@@ -10,21 +11,26 @@ from smagentic.agents.session import Session
 from smagentic.context import (
     FileAccess,
     TaskContext,
-    require_app_context,
+    get_app_context,
     try_get_app_context,
+    try_get_task_context,
     use_task_context,
 )
 from smagentic.messages import Message, UserMessage
-from smagentic.permissions import PathPermission, Permissions
-from smagentic.task import FinalizedTaskStep, PendingTaskStep
-from smagentic.tool import Tool, ToolKind, tool
+from smagentic.permissions import (
+    LabeledPermission,
+    PathRule,
+    Permission,
+    Permissions,
+    ToolKind,
+    ToolKindRule,
+)
+from smagentic.task import PendingTaskStep, Task, TaskStep
+from smagentic.tool import Tool, tool
 from smagentic.workflows.fsm.states import State
-from smagentic.workflows.workflow import ScratchDir
 
 log = logging.getLogger(__name__)
 
-_READ_KINDS = [ToolKind.Read, ToolKind.Search]
-_WRITE_KINDS = [ToolKind.Read, ToolKind.Search, ToolKind.Edit, ToolKind.Delete, ToolKind.Move]
 _SESSION_CACHE: dict[str, dict[str, str]] = {}
 
 
@@ -68,7 +74,7 @@ def make_transition_tool(available_states: list[str]) -> Tool:
 
 
 def make_spawn_tool(
-    task: PendingTaskStep,
+    task: Task[PendingTaskStep],
 ) -> Tool:
     """Create a tool that spawns sub-workflow runs.
 
@@ -92,7 +98,7 @@ def make_spawn_tool(
             message: Input message to pass to the sub-workflow.
             context: Optional context dict to pass to workflow
         """
-        task_id = await require_app_context().run_workflow(
+        task_id = await get_app_context().run_workflow(
             workflow_name=workflow_name,
             message=message,
             context=context,
@@ -103,16 +109,18 @@ def make_spawn_tool(
     return spawn_workflow
 
 
-def _scratch_permissions(task: PendingTaskStep, file_access: FileAccess) -> list[PathPermission]:
-    """Build path-scoped permissions for the scratch dir based on the state's file_access level."""
-    if file_access == FileAccess.NONE:
-        return []
-    scratch = task.context_get_instance(ScratchDir)
-    if scratch is None:
-        return []
-    glob = scratch.path + "/**"
-    kinds = _WRITE_KINDS if file_access == FileAccess.READ_WRITE else _READ_KINDS
-    return [PathPermission(path=glob, kind=kind, allowed=True) for kind in kinds]
+def _get_default_task_permissions(file_access: FileAccess) -> Iterable[LabeledPermission]:
+    """Generate default permissions for the current task's scratch path given the agent's file access"""
+    task_context = try_get_task_context()
+    if not task_context:
+        return
+    scratch = str(task_context.get_scratch_dir() / "**")
+    kinds = ([ToolKind.Read, ToolKind.Search] * (file_access != FileAccess.NONE)) + (
+        [ToolKind.Edit, ToolKind.Delete, ToolKind.Move] * (file_access == FileAccess.READ_WRITE)
+    )
+    for kind in kinds:
+        permission = Permission.from_rules(ToolKindRule(kind=kind), PathRule(path=scratch))
+        yield LabeledPermission(permission=permission, allowed=True)
 
 
 class AgentState(State):
@@ -129,24 +137,21 @@ class AgentState(State):
     def get_transitions(self) -> list[str]:
         return self.transitions
 
-    async def execute(
-        self,
-        task: PendingTaskStep,
-    ) -> PendingTaskStep | FinalizedTaskStep:
+    async def execute(self, task: Task[PendingTaskStep]) -> Task:
         transition_tool = make_transition_tool(self.transitions)
-        role = self.role or self.agent.role or task.state_name
+        role = self.role or self.agent.role or task.step.state_name
 
         task_session_cache = _SESSION_CACHE.setdefault(task.task_id, {})
         session_id = task_session_cache.get(role)
         session = Session(session_id=session_id) if session_id else self.agent.create_session()
 
         # Build permission stack: scratch dir defaults, then base, then accumulated
-        scratch_perms = _scratch_permissions(task, self.file_access)
+        scratch_perms = list(_get_default_task_permissions(self.file_access))
         base = self.permissions.permissions
         accumulated = task.role_permissions.get(role, Permissions()).permissions
         session.permissions = Permissions(permissions=scratch_perms + base + accumulated)
 
-        messages: list[Message] = [UserMessage(message=task.previous.message)]
+        messages: list[Message] = [UserMessage(message=task.step.previous.message)]
 
         extra_tools: list[Tool] = [transition_tool]
         if try_get_app_context() is not None:
@@ -171,28 +176,18 @@ class AgentState(State):
 
                 if not transition_calls:
                     hints += 1
-                    messages.append(
-                        UserMessage(
-                            message="No transition: please use the transition tool when you are done processing."
-                        )
-                    )
+                    msg = "No transition: please use the transition tool when you are done processing."
+                    messages.append(UserMessage(message=msg))
                 elif len(transition_calls) > 1:
                     hints += 1
-                    messages.append(
-                        UserMessage(
-                            message="Ambiguous transition: please call the transition tool at most once."
-                        )
-                    )
+                    msg = "Ambiguous transition: please call the transition tool at most once."
+                    messages.append(UserMessage(message=msg))
                 else:
-                    transition = transition_calls[0].result
-                    if not isinstance(transition, TransitionCall):
+                    tr = transition_calls[0].result
+                    if not isinstance(tr, TransitionCall):
                         raise ValueError
-                    return task.finalize(
-                        message=transition.message, context_updates=transition.context_updates
-                    ).next_task(
-                        transition.to_state,
-                        spawned_task_ids=task.spawned_task_ids,
-                    )
+                    step = task.step.finalize(message=tr.message).next_step(tr.to_state)
+                    return task.with_step(step).update_context(**tr.context_updates).cast(TaskStep)
 
                 if hints > AgentState.MAX_HINTS:
                     raise RuntimeError("AgentState did not exit correctly")

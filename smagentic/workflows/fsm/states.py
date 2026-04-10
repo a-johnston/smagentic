@@ -3,10 +3,9 @@ from typing import Annotated, cast
 
 from pydantic import PlainSerializer
 
-from smagentic.actions import Action
 from smagentic.context import FileAccess
 from smagentic.magic import NamedMagicModel
-from smagentic.task import FinalizedTaskStep, PendingTaskStep
+from smagentic.task import PendingTaskStep, Task
 from smagentic.util import get_fqn, import_from_module
 
 
@@ -17,7 +16,7 @@ class State(NamedMagicModel, abstract=True):
     def get_transitions(self) -> list[str]:
         return []
 
-    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep | Action:
+    async def execute(self, task: Task[PendingTaskStep]) -> Task:
         raise NotImplementedError
 
 
@@ -25,9 +24,8 @@ class TerminalState(State):
     """Reaching this state ends the current workflow. The configured prompt is used as the
     final message for optionally providing more information about this terminal state."""
 
-    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep | Action:
-        # NB: Returning a finalized step triggers the end of the workflow
-        return task.finalize(message=self.prompt)
+    async def execute(self, task: Task[PendingTaskStep]) -> Task:
+        return task.with_step(task.step.finalize(message=self.prompt))
 
 
 class UserState(State):
@@ -40,13 +38,13 @@ class UserState(State):
     def get_transitions(self) -> list[str]:
         return self.transitions
 
-    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep | Action:
-        raise NotImplementedError(f"Cannot execute UserState {task.state_name}")
+    async def execute(self, task: Task[PendingTaskStep]) -> Task:
+        raise NotImplementedError(f"Cannot execute UserState {task.step.state_name}")
 
     def apply_user_input(
-        self, task: PendingTaskStep, next_state: str, message: str
-    ) -> PendingTaskStep:
-        return task.finalize(message=message).next_task(next_state)
+        self, task: Task[PendingTaskStep], next_state: str, message: str
+    ) -> Task[PendingTaskStep]:
+        return task.with_step(task.step.finalize(message=message).next_step(next_state))
 
 
 class MethodState(State):
@@ -67,9 +65,10 @@ class MethodState(State):
             return cast(Callable[[], str], import_from_module(self.fn))
         return self.fn
 
-    async def execute(self, task: PendingTaskStep) -> PendingTaskStep | FinalizedTaskStep | Action:
+    async def execute(self, task: Task[PendingTaskStep]) -> Task:
         try:
-            return task.finalize(self.get_fn()()).next_task(self.to_state)
+            return task.with_step(task.step.finalize(self.get_fn()()).next_step(self.to_state))
         except BaseException as exc:
-            finalized = task.finalize("", exception=exc)
-            return finalized.next_task(self.error_state) if self.error_state else finalized
+            finalized = task.step.finalize("", exception=exc)
+            next_step = finalized.next_step(self.error_state) if self.error_state else finalized
+            return task.with_step(next_step)

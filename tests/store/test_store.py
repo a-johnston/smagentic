@@ -1,10 +1,11 @@
 from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.store import MemoryTaskStore, status_from_action
-from smagentic.task import InitialTaskStep, PendingTaskStep
+from smagentic.task import PendingTaskStep, Task
 
 
-def _pending(workflow_name: str = "wf") -> PendingTaskStep:
-    return InitialTaskStep.create(workflow_name=workflow_name, message="start").next_task("s")
+def _pending(workflow_name: str = "wf") -> Task[PendingTaskStep]:
+    task = Task.create(workflow_name=workflow_name, message="start")
+    return task.map_step(lambda s: s.next_step("s"))
 
 
 async def test_memory_store_update_and_get():
@@ -57,13 +58,14 @@ def test_status_pending_input():
 
 
 def test_status_success():
-    finalized = _pending().finalize("ok")
+    finalized = _pending().map_step(lambda pending: pending.finalize("ok"))
     assert status_from_action(StopAction(task=finalized)) == "success"
 
 
 def test_status_error():
     try:
         raise ValueError("boom")
-    except ValueError as e:
-        finalized = _pending().finalize("err", exception=e)
-    assert status_from_action(StopAction(task=finalized)) == "error"
+    except ValueError as exc:
+        task = _pending()
+        finalized = task.step.finalize("err", exception=exc)
+    assert status_from_action(StopAction(task=task.with_step(finalized))) == "error"

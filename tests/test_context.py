@@ -5,18 +5,16 @@ from smagentic.context import (
     get_task_context,
     use_task_context,
 )
-from smagentic.task import InitialTaskStep
+from smagentic.task import Task
 
 
 def _make_task():
-    return InitialTaskStep.create("test", "msg").next_task("state")
+    return Task.create("test", "msg").map_step(lambda s: s.next_step("state"))
 
 
 def test_get_task_context_raises_outside_task():
-    with (
-        use_task_context(None),
-        pytest.raises(RuntimeError, match="No active smagentic task context"),
-    ):
+    use_task_context(None)
+    with pytest.raises(RuntimeError, match="No active smagentic task context"):
         get_task_context()
 
 

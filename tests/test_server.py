@@ -11,7 +11,7 @@ from smagentic.actions import Action, NextAction, StopAction
 from smagentic.server.app import create_app
 from smagentic.server.routes import SubmitTaskArgs, WorkflowSummary
 from smagentic.store import SqliteTaskStore
-from smagentic.task import InitialTaskStep, PendingTaskStep, TaskStep
+from smagentic.task import Task
 from smagentic.workflows import StateMachineWorkflow, Workflow
 
 HEADERS = {"content-type": "application/json"}
@@ -41,53 +41,54 @@ def _make_app(tmp_path: Path) -> FastAPI:
     return create_app([cfg])
 
 
-def _submit_task(client: TestClient, task: TaskStep, overwrite: bool = False) -> Response:
+def _submit_task(client: TestClient, task: Task, overwrite: bool = False) -> Response:
     args = SubmitTaskArgs(task=task, overwrite=overwrite)
     return client.post("/tasks", content=args.model_dump_json(), headers=HEADERS)
 
 
 def test_post_tasks_new_task(client: TestClient):
-    step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-    resp = _submit_task(client, step)
+    task = Task.create(workflow_name="simplewf", message="hello")
+    resp = _submit_task(client, task)
     assert resp.status_code == 201
-    assert resp.json()["task_id"] == step.task_id
+    assert resp.json()["task_id"] == task.task_id
 
 
 def test_post_tasks_unknown_workflow(client: TestClient):
-    step = InitialTaskStep.create(workflow_name="nope", message="hello")
-    resp = _submit_task(client, step)
+    task = Task.create(workflow_name="nope", message="hello")
+    resp = _submit_task(client, task)
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Unknown workflow 'nope'"
 
 
 def test_post_tasks_duplicate_task_id(client: TestClient):
-    step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-    _submit_task(client, step)
-    resp = _submit_task(client, step)
+    task = Task.create(workflow_name="simplewf", message="hello")
+    _submit_task(client, task)
+    resp = _submit_task(client, task)
     assert resp.status_code == 409
-    assert resp.json()["detail"] == f"Task {step.task_id!r} already exists"
+    assert resp.json()["detail"] == f"Task {task.task_id!r} already exists"
 
 
 def test_post_tasks_overwrite_duplicate_task_id(client: TestClient):
-    step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-    _submit_task(client, step)
-    resp = _submit_task(client, step, overwrite=True)
+    task = Task.create(workflow_name="simplewf", message="hello")
+    _submit_task(client, task)
+    resp = _submit_task(client, task, overwrite=True)
     assert resp.status_code == 201
-    assert resp.json()["task_id"] == step.task_id
+    assert resp.json()["task_id"] == task.task_id
 
 
 def test_post_tasks_continue_previous_task(client: TestClient):
-    first = PendingTaskStep(workflow_name="simplewf", state_name="done").finalize("final")
-    next = first.next_task("done")
-    assert first.task_id == next.task_id
+    task = Task.create(workflow_name="simplewf", message="init")
+    first = task.map_step(lambda s: s.next_step("done")).map_step(lambda s: s.finalize("final"))
+    next_task = first.map_step(lambda s: s.next_step("done"))
+    assert first.task_id == next_task.task_id
 
     resp = _submit_task(client, first)
     assert resp.status_code == 201
     assert resp.json()["task_id"] == first.task_id
 
-    resp = _submit_task(client, next)
+    resp = _submit_task(client, next_task)
     assert resp.status_code == 201
-    assert resp.json()["task_id"] == next.task_id
+    assert resp.json()["task_id"] == next_task.task_id
 
 
 def test_create_app_duplicate_workflow_names_raises(tmp_path: Path):
@@ -104,14 +105,13 @@ def test_get_tasks_empty(client: TestClient):
 
 
 def test_get_tasks_after_submit(client: TestClient):
-    step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-    assert _submit_task(client, step).status_code == 201
-    client.post("/tasks", content=step.model_dump_json(), headers=HEADERS)
+    task = Task.create(workflow_name="simplewf", message="hello")
+    assert _submit_task(client, task).status_code == 201
     resp = client.get("/tasks")
     assert resp.status_code == 200
     tasks = resp.json()
     assert len(tasks) == 1
-    assert tasks[0]["task_id"] == step.task_id
+    assert tasks[0]["task_id"] == task.task_id
     assert tasks[0]["workflow_name"] == "simplewf"
     assert tasks[0]["status"] in ("running", "success")
 
@@ -132,20 +132,20 @@ def _poll_until_stop(client: TestClient, endpoint: str) -> StopAction:
 
 
 def test_get_task_completed(client: TestClient):
-    step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-    assert _submit_task(client, step).status_code == 201
+    task = Task.create(workflow_name="simplewf", message="hello")
+    assert _submit_task(client, task).status_code == 201
     # Poll until terminal (TerminalState resolves synchronously via the worker)
-    action = _poll_until_stop(client, f"/tasks/{step.task_id}")
-    assert action.task.state_name == "done"
-    assert action.task.previous.message == "hello"
-    assert action.task.exception is None
+    action = _poll_until_stop(client, f"/tasks/{task.task_id}")
+    assert action.task.step.state_name == "done"
+    assert action.task.step.previous.message == "hello"
+    assert action.task.step.exception is None
 
 
 async def test_server_requeues_interrupted_tasks(tmp_path: Path):
     """Tasks left as NextAction in the store are requeued and completed on restart."""
     db_path = tmp_path / "tasks.db"
-    initial = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-    pending = initial.next_task("done")
+    task = Task.create(workflow_name="simplewf", message="hello")
+    pending = task.with_step(task.step.next_step("done"))
     async with SqliteTaskStore(db_path) as store:
         await store.update(NextAction(task=pending))
 
@@ -153,9 +153,9 @@ async def test_server_requeues_interrupted_tasks(tmp_path: Path):
     app = create_app([cfg], db_path=db_path)
     with TestClient(app) as client:
         action = _poll_until_stop(client, f"/tasks/{pending.task_id}")
-    assert action.task.state_name == "done"
-    assert action.task.previous.message == "hello"
-    assert action.task.exception is None
+    assert action.task.step.state_name == "done"
+    assert action.task.step.previous.message == "hello"
+    assert action.task.step.exception is None
 
 
 def test_get_workflows_lists_configured_workflows(client: TestClient):
@@ -197,12 +197,12 @@ def test_get_tasks_with_sqlite_store(tmp_path: Path):
     app = create_app([cfg], db_path=db_path)
 
     with TestClient(app) as client:
-        step = InitialTaskStep.create(workflow_name="simplewf", message="hello")
-        assert _submit_task(client, step).status_code == 201
+        task = Task.create(workflow_name="simplewf", message="hello")
+        assert _submit_task(client, task).status_code == 201
         resp = client.get("/tasks")
 
     assert resp.status_code == 200
     tasks = resp.json()
     assert len(tasks) == 1
-    assert tasks[0]["task_id"] == step.task_id
+    assert tasks[0]["task_id"] == task.task_id
     assert db_path.exists()

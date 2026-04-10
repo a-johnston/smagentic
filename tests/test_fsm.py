@@ -2,19 +2,27 @@ import pytest
 
 from smagentic.actions import Action, NextAction, PendingAction
 from smagentic.agents import CommonAgent
-from smagentic.context import FileAccess, get_task_context
+from smagentic.context import (
+    AppContext,
+    FileAccess,
+    TaskContext,
+    get_task_context,
+    use_app_context,
+    use_task_context,
+)
 from smagentic.messages import (
     AssistantMessage,
     TextContent,
 )
 from smagentic.permissions import (
-    ExecutePermission,
-    PathPermission,
+    CommandRule,
+    PathRule,
+    Permission,
     Permissions,
+    ToolKind,
+    ToolKindRule,
 )
-from smagentic.queue import PendingTaskStep
-from smagentic.task import FinalizedTaskStep, InitialTaskStep
-from smagentic.tool import ToolKind
+from smagentic.task import FinalizedTaskStep, PendingTaskStep, Task
 from smagentic.workflows.fsm import (
     AgentState,
     MethodState,
@@ -25,8 +33,8 @@ from smagentic.workflows.fsm import (
 from tests.helpers import MockProvider, assert_magic_roundtrip, make_transition_response
 
 
-def _make_task() -> PendingTaskStep:
-    return InitialTaskStep.create("test", "").next_task("state")
+def _make_task() -> Task[PendingTaskStep]:
+    return Task.create("test", "").map_step(lambda s: s.next_step("state"))
 
 
 async def test_method_state_success():
@@ -35,10 +43,10 @@ async def test_method_state_success():
 
     ms = MethodState(fn=foo, to_state="done")
     result = await ms.execute(_make_task())
-    assert isinstance(result, PendingTaskStep)
-    assert result.state_name == "done"
-    assert result.previous.message == "result!"
-    assert result.previous.exception is None
+    assert isinstance(result.step, PendingTaskStep)
+    assert result.step.state_name == "done"
+    assert result.step.previous.message == "result!"
+    assert result.step.previous.exception is None
 
 
 async def test_method_state_error_with_error_state(tmp_path):
@@ -47,10 +55,10 @@ async def test_method_state_error_with_error_state(tmp_path):
 
     ms = MethodState(fn=boom, to_state="done", error_state="handle_error")
     result = await ms.execute(_make_task())
-    assert isinstance(result, PendingTaskStep)
-    assert result.state_name == "handle_error"
-    assert result.previous.message == ""
-    assert "ValueError: oops" in str(result.previous.exception)
+    assert isinstance(result.step, PendingTaskStep)
+    assert result.step.state_name == "handle_error"
+    assert result.step.previous.message == ""
+    assert "ValueError: oops" in str(result.step.previous.exception)
 
 
 async def test_method_state_error_without_error_state_finishes(tmp_path):
@@ -58,10 +66,10 @@ async def test_method_state_error_without_error_state_finishes(tmp_path):
         raise RuntimeError("fatal")
 
     state = MethodState(fn=boom, to_state="done")
-    step = await state.execute(_make_task())
-    assert isinstance(step, FinalizedTaskStep)
-    assert step.state_name == "state"
-    assert "RuntimeError: fatal" in str(step.exception)
+    result = await state.execute(_make_task())
+    assert isinstance(result.step, FinalizedTaskStep)
+    assert result.step.state_name == "state"
+    assert "RuntimeError: fatal" in str(result.step.exception)
 
 
 async def test_agent_state_returns_state_result_on_transition(tmp_path):
@@ -70,10 +78,10 @@ async def test_agent_state_returns_state_result_on_transition(tmp_path):
     state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
     result = await state.execute(_make_task())
 
-    assert isinstance(result, PendingTaskStep)
-    assert result.state_name == "done"
-    assert result.previous.message == "finished"
-    assert result.previous.exception is None
+    assert isinstance(result.step, PendingTaskStep)
+    assert result.step.state_name == "done"
+    assert result.step.previous.message == "finished"
+    assert result.step.previous.exception is None
 
 
 async def test_agent_state_raises_on_hint_limit(tmp_path):
@@ -98,23 +106,26 @@ def _make_smw_simple(provider) -> StateMachineWorkflow:
     )
 
 
+def _make_pending_task(workflow: StateMachineWorkflow, message: str) -> Task[PendingTaskStep]:
+    task = Task.create(workflow.name, message)
+    return task.with_step(workflow.process_initial_step(task.step))
+
+
 def test_smw_initial_action():
     workflow = _make_smw_simple(MockProvider())
-    task = workflow.process_initial_step(InitialTaskStep.create(workflow.name, "foo"))
-    assert task.state_name == "work"
-    assert task.previous.message == "foo"
+    task = _make_pending_task(workflow, "foo")
+    assert task.step.state_name == "work"
+    assert task.step.previous.message == "foo"
 
 
 @pytest.mark.asyncio
 async def test_smw_next_routes_agent_to_terminal():
     transition = make_transition_response("done", "finished")
     workflow = _make_smw_simple(MockProvider(responses=[transition]))
-    action = await workflow.process_step(
-        workflow.process_initial_step(InitialTaskStep.create(workflow.name, "foo"))
-    )
+    action = await workflow.process_step(_make_pending_task(workflow, "foo"))
     assert isinstance(action, NextAction)
-    assert action.task.state_name == "done"
-    assert action.task.previous.message == "finished"
+    assert action.task.step.state_name == "done"
+    assert action.task.step.previous.message == "finished"
     assert_magic_roundtrip(Action, action)
 
 
@@ -132,14 +143,12 @@ async def test_smw_next_routes_to_pending_action_on_user_state():
             "done": TerminalState(),
         },
     )
-    action = await workflow.process_step(
-        workflow.process_initial_step(InitialTaskStep.create(workflow.name, "foo"))
-    )
+    action = await workflow.process_step(_make_pending_task(workflow, "foo"))
     assert isinstance(action, PendingAction)
     assert action.prompt == "What do you need?"
     assert action.transitions == ["work"]
-    assert action.task.previous.state_name == "work"
-    assert action.task.previous.message == "Need clarification"
+    assert action.task.step.previous.state_name == "work"
+    assert action.task.step.previous.message == "Need clarification"
     assert_magic_roundtrip(Action, action)
 
 
@@ -156,12 +165,10 @@ async def test_smw_next_routes_method_state_success():
             "done": TerminalState(),
         },
     )
-    action = await workflow.process_step(
-        workflow.process_initial_step(InitialTaskStep.create(workflow.name, "is it ok?"))
-    )
+    action = await workflow.process_step(_make_pending_task(workflow, "is it ok?"))
     assert isinstance(action, NextAction)
-    assert action.task.state_name == "done"
-    assert action.task.previous.message == "ok"
+    assert action.task.step.state_name == "done"
+    assert action.task.step.previous.message == "ok"
     assert_magic_roundtrip(Action, action)
 
 
@@ -179,13 +186,11 @@ async def test_smw_next_routes_method_state_error():
             "handle": TerminalState(),
         },
     )
-    action = await workflow.process_step(
-        workflow.process_initial_step(InitialTaskStep.create(workflow.name, "is it ok?"))
-    )
+    action = await workflow.process_step(_make_pending_task(workflow, "is it ok?"))
     assert isinstance(action, NextAction)
-    assert action.task.state_name == "handle"
-    assert action.task.previous.message == ""
-    assert "ValueError: bad" in str(action.task.previous.exception)
+    assert action.task.step.state_name == "handle"
+    assert action.task.step.previous.message == ""
+    assert "ValueError: bad" in str(action.task.step.previous.exception)
     assert_magic_roundtrip(Action, action)
 
 
@@ -266,72 +271,104 @@ async def test_agent_state_merges_accumulated_permissions():
     """Accumulated permissions are merged with base permissions on session."""
     provider = MockProvider(responses=[make_transition_response("done", "finished")])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
+    permission = Permission.from_rules(
+        ToolKindRule(kind=ToolKind.Execute),
+        CommandRule(command="ls"),
+    )
     state = AgentState(
         agent=agent,
         state_prompt="do work",
         transitions=["done"],
-        permissions=Permissions(permissions=[ExecutePermission(allowed=False)]),
+        permissions=Permissions(permissions=[permission.label(allowed=False)]),
     )
     task = _make_task()
     # Add accumulated permission that overrides the base deny
-    task.role_permissions["state"] = Permissions(permissions=[ExecutePermission(allowed=True)])
+    task.role_permissions["state"] = Permissions(permissions=[permission.label(allowed=True)])
 
     result = await state.execute(task)
 
-    assert isinstance(result, PendingTaskStep)
-    assert result.state_name == "done"
+    assert isinstance(result.step, PendingTaskStep)
+    assert result.step.state_name == "done"
 
 
 async def test_agent_state_scratch_dir_read_permissions():
     """AgentState with file_access=READ injects read permissions for the scratch dir."""
-    from smagentic.workflows.fsm.agent_state import _scratch_permissions
-    from smagentic.workflows.workflow import ScratchDir
+    from smagentic.workflows.fsm.agent_state import _get_default_task_permissions
 
     task = _make_task()
-    task.context_put_instance(ScratchDir, ScratchDir(path="/scratch/t1"))
+    app_ctx = AppContext.create()
 
-    perms = _scratch_permissions(task, FileAccess.READ)
-    kinds = {p.kind for p in perms}
+    with use_app_context(app_ctx):
+        use_task_context(TaskContext(task=task, role="test"))
+        try:
+            perms = list(_get_default_task_permissions(FileAccess.READ))
+        finally:
+            use_task_context(None)
+
+    kinds = set()
+    for lp in perms:
+        for rule in lp.permission.rules:
+            if isinstance(rule, ToolKindRule):
+                kinds.add(rule.kind)
     assert ToolKind.Read in kinds
     assert ToolKind.Search in kinds
     assert ToolKind.Edit not in kinds
-    assert all(p.allowed for p in perms)
-    # Each should be a glob matching files under the scratch dir
-    assert all(isinstance(p, PathPermission) for p in perms)
-    read_perm = next(p for p in perms if p.kind == ToolKind.Read)
-    assert read_perm.matches(
-        PathPermission(path="/scratch/t1/file.txt", kind=ToolKind.Read, allowed=False)
+    assert all(lp.allowed for lp in perms)
+    # Each permission should include a PathRule
+    for lp in perms:
+        assert any(isinstance(r, PathRule) for r in lp.permission.rules)
+    # Read permission should match a file under the scratch dir
+    scratch_dir = str(task.task_id)
+    read_lp = next(
+        lp
+        for lp in perms
+        if any(isinstance(r, ToolKindRule) and r.kind == ToolKind.Read for r in lp.permission.rules)
     )
+    scratch_path = next(r for r in read_lp.permission.rules if isinstance(r, PathRule))
+    assert scratch_dir in scratch_path.path
 
 
 async def test_agent_state_scratch_dir_readwrite_permissions():
     """AgentState with file_access=READ_WRITE injects full write permissions."""
-    from smagentic.workflows.fsm.agent_state import _scratch_permissions
-    from smagentic.workflows.workflow import ScratchDir
+    from smagentic.workflows.fsm.agent_state import _get_default_task_permissions
 
     task = _make_task()
-    task.context_put_instance(ScratchDir, ScratchDir(path="/scratch/t1"))
+    app_ctx = AppContext.create()
 
-    perms = _scratch_permissions(task, FileAccess.READ_WRITE)
-    kinds = {p.kind for p in perms}
+    with use_app_context(app_ctx):
+        use_task_context(TaskContext(task=task, role="test"))
+        try:
+            perms = list(_get_default_task_permissions(FileAccess.READ_WRITE))
+        finally:
+            use_task_context(None)
+
+    kinds = set()
+    for lp in perms:
+        for rule in lp.permission.rules:
+            if isinstance(rule, ToolKindRule):
+                kinds.add(rule.kind)
     assert ToolKind.Read in kinds
     assert ToolKind.Edit in kinds
     assert ToolKind.Delete in kinds
 
 
 async def test_agent_state_scratch_dir_none_no_permissions():
-    """No scratch dir in context means no extra permissions."""
-    from smagentic.workflows.fsm.agent_state import _scratch_permissions
+    """No task context means no extra permissions."""
+    from smagentic.workflows.fsm.agent_state import _get_default_task_permissions
 
-    task = _make_task()
-    assert _scratch_permissions(task, FileAccess.READ) == []
+    assert list(_get_default_task_permissions(FileAccess.READ)) == []
 
 
 async def test_agent_state_file_access_none_no_permissions():
-    """file_access=NONE means no scratch permissions even with a scratch dir."""
-    from smagentic.workflows.fsm.agent_state import _scratch_permissions
-    from smagentic.workflows.workflow import ScratchDir
+    """file_access=NONE means no scratch permissions even with task context."""
+    from smagentic.workflows.fsm.agent_state import _get_default_task_permissions
 
     task = _make_task()
-    task.context_put_instance(ScratchDir, ScratchDir(path="/scratch/t1"))
-    assert _scratch_permissions(task, FileAccess.NONE) == []
+    app_ctx = AppContext.create()
+
+    with use_app_context(app_ctx):
+        use_task_context(TaskContext(task=task, role="test"))
+        try:
+            assert list(_get_default_task_permissions(FileAccess.NONE)) == []
+        finally:
+            use_task_context(None)

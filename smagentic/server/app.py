@@ -53,13 +53,7 @@ def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store: TaskStore = SqliteTaskStore(db_path) if db_path is not None else MemoryTaskStore()
         runner = Runner()
-        ctx = AppContext(
-            store=store,
-            runner=runner,
-            workflows=workflows,
-            toolboxes=toolboxes,
-        )
-        with use_app_context(ctx):
+        with use_app_context(AppContext.create(*workflows.values(), runner=runner, store=store)):
             try:
                 async with store, runner.start():
                     for action in await store.list_all():

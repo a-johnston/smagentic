@@ -67,5 +67,5 @@ class UnifiedToolCall:
         return self._get_attr("status")
 
     @property
-    def title(self) -> str | None:
+    def title(self) -> str:
         return self._get_attr("title")

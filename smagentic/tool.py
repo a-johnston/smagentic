@@ -1,7 +1,6 @@
 import inspect
 import re
 from collections.abc import Callable
-from enum import StrEnum
 from typing import Annotated, Any, overload
 
 from pydantic import (
@@ -11,18 +10,8 @@ from pydantic import (
 )
 
 from smagentic.magic import NamedMagicModel
+from smagentic.permissions import Permission, ToolKind
 from smagentic.util import get_fqn, import_from_module
-
-
-class ToolKind(StrEnum):
-    Read = "read"
-    Edit = "edit"
-    Delete = "delete"
-    Move = "move"
-    Search = "search"
-    Execute = "execute"
-    Fetch = "fetch"
-    Other = "other"
 
 
 def _parse_docstring(doc: str | None) -> tuple[str, dict[str, str]]:
@@ -62,7 +51,7 @@ def _parse_docstring(doc: str | None) -> tuple[str, dict[str, str]]:
     return "\n".join(description_lines).strip(), arg_descriptions
 
 
-ToolFn = Callable[..., Any]
+type ToolFn = Callable[..., Any]
 
 
 class Tool(NamedMagicModel):
@@ -71,9 +60,13 @@ class Tool(NamedMagicModel):
     kind: ToolKind = Field(default=ToolKind.Other)
     handler: Annotated[str | ToolFn, PlainSerializer(get_fqn)]
     return_to_workflow: bool = Field(default=False)
+    permissions: list[Permission] = Field(default_factory=list)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.get_callable()(*args, **kwargs)
+
+    def get_formatted_permissions(self, **kwargs: Any) -> list[Permission]:
+        return [p.format(**kwargs) for p in self.permissions]
 
     def get_callable(self) -> ToolFn:
         if isinstance(self.handler, str):
@@ -127,6 +120,7 @@ class Tool(NamedMagicModel):
             parameters=schema,
             handler=func,
             return_to_workflow=return_to_workflow,
+            permissions=getattr(func, "__permissions__", []),
         )
 
 
@@ -147,5 +141,20 @@ def tool(
 
     def wrapper(ff: ToolFn) -> Tool:
         return Tool.from_function(ff, name=name, return_to_workflow=return_to_workflow)
+
+    return wrapper
+
+
+def with_permission[T: Tool | ToolFn](permission: Permission) -> Callable[[T], T]:
+    """Add a permission to a given tool."""
+
+    def wrapper(target: T) -> T:
+        if isinstance(target, Tool):
+            target.permissions.append(permission)
+        else:
+            permission_list = getattr(target, "__permissions__", [])
+            permission_list.append(permission)
+            setattr(target, "__permissions__", permission_list)  # noqa: B010
+        return target
 
     return wrapper

@@ -5,7 +5,7 @@ from smagentic.actions import NextAction, StopAction
 from smagentic.context import AppContext, use_app_context
 from smagentic.messages import AssistantMessage, TextContent, ToolCall
 from smagentic.store.store import MemoryTaskStore
-from smagentic.task import InitialTaskStep, PendingTaskStep, SpawnResult
+from smagentic.task import PendingTaskStep, SpawnResult, Task
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
 from smagentic.workflows.fsm.agent_state import make_spawn_tool
 from tests.helpers import MockProvider, make_transition_response, runner_in_context
@@ -18,8 +18,8 @@ def test_spawn_result_fields():
     assert r.last_message == "done"
 
 
-def _make_task() -> PendingTaskStep:
-    return InitialTaskStep.create("parent", "go").next_task("dispatch")
+def _make_task() -> Task[PendingTaskStep]:
+    return Task.create("parent", "go").map_step(lambda s: s.next_step("dispatch"))
 
 
 def _make_simple_workflow() -> StateMachineWorkflow:
@@ -54,10 +54,10 @@ async def test_spawn_tool_creates_pending_step():
         result = await tool(workflow_name="child", message="build this")
         actions = [x async for x in app_ctx.runner.actions(NextAction, stop_at=StopAction)]
         tool = make_spawn_tool(task)
-    assert len(task.spawned_task_ids) == 1
+    assert len(task.step.spawned_task_ids) == 1
     assert len(actions) == 2
     assert actions[0].task.workflow_name == "child"
-    assert actions[0].task.state_name == "work"
+    assert actions[0].task.step.state_name == "work"
     assert "Spawned workflow 'child'" in result
 
 
@@ -70,29 +70,30 @@ async def test_spawn_tool_multiple_spawns():
         await tool(workflow_name="child", message="task 1")
         await tool(workflow_name="child", message="task 2")
 
-        assert len(task.spawned_task_ids) == 2
-        assert task.spawned_task_ids[0] != task.spawned_task_ids[1]
+        assert len(task.step.spawned_task_ids) == 2
+        assert task.step.spawned_task_ids[0] != task.step.spawned_task_ids[1]
 
 
 async def test_resolve_spawns_all_complete():
     store = MemoryTaskStore()
-    child_task = InitialTaskStep.create("child", "").next_task("work").finalize("built")
-    await store.update(StopAction(task=child_task))
+    child = Task.create("child", "").map_step(lambda s: s.next_step("work"))
+    child = child.map_step(lambda s: s.finalize("built"))
+    await store.update(StopAction(task=child))
 
-    results = await store.resolve_spawns([child_task.task_id])
+    results = await store.resolve_spawns([child.task_id])
     assert results is not None
-    assert child_task.task_id in results
-    assert results[child_task.task_id].status == "success"
-    assert results[child_task.task_id].last_message == "built"
+    assert child.task_id in results
+    assert results[child.task_id].status == "success"
+    assert results[child.task_id].last_message == "built"
 
 
 async def test_resolve_spawns_not_all_complete():
     store = MemoryTaskStore()
-    child_task = InitialTaskStep.create("child", "").next_task("work")
+    child = Task.create("child", "").map_step(lambda s: s.next_step("work"))
     # Store a NextAction (still running)
-    await store.update(NextAction(task=child_task))
+    await store.update(NextAction(task=child))
 
-    results = await store.resolve_spawns([child_task.task_id])
+    results = await store.resolve_spawns([child.task_id])
     assert results is None
 
 
@@ -111,15 +112,16 @@ async def test_resolve_spawns_empty_list():
 
 def test_pending_task_step_default_empty_spawned_ids():
     task = _make_task()
-    assert task.spawned_task_ids == []
+    assert task.step.spawned_task_ids == []
 
 
-def test_spawned_ids_carried_through_next_task():
+def test_spawned_ids_accessed_as_dependencies():
+    """Spawned IDs on a finalized step become the next step's dependencies."""
     task = _make_task()
-    task.spawned_task_ids = ["id-1", "id-2"]
-    finalized = task.finalize("done")
-    next_step = finalized.next_task("review", spawned_task_ids=task.spawned_task_ids)
-    assert next_step.spawned_task_ids == ["id-1", "id-2"]
+    task.step.spawned_task_ids = ["id-1", "id-2"]
+    finalized = task.step.finalize("done")
+    next_step = finalized.next_step("review")
+    assert next_step.dependencies == ["id-1", "id-2"]
 
 
 def _make_spawn_response(workflow_name: str, message: str, tool_id: str = "s1") -> AssistantMessage:
@@ -153,9 +155,9 @@ async def test_agent_state_injects_spawn_tool_when_app_context_set():
     async with runner_in_context(child_workflow):
         result = await state.execute(task)
 
-    assert isinstance(result, PendingTaskStep)
-    assert result.state_name == "done"
-    assert len(task.spawned_task_ids) == 1
+    assert isinstance(result.step, PendingTaskStep)
+    assert result.step.state_name == "done"
+    assert len(task.step.spawned_task_ids) == 1
     assert "spawn_workflow" in provider.tools_in_calls[0]
 
 
@@ -223,8 +225,7 @@ async def test_runner_spawn_and_collect():
     assert isinstance(result, StopAction)
     assert result.task.workflow_name == "parent"
     # The review step should have spawn results in context
-    review_step = result.task.previous
-    assert "__spawn_results__" in review_step.context
+    assert "__spawn_results__" in result.task.context
 
 
 async def test_runner_blocked_task_requeued_on_child_completion():

@@ -1,17 +1,11 @@
 from abc import abstractmethod
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from smagentic.actions import Action
 from smagentic.magic import NamedMagicModel
-from smagentic.task import InitialTaskStep, PendingTaskStep
-
-
-class ScratchDir(BaseModel):
-    """Stored in task context when a workflow has a scratch_base configured."""
-
-    path: str
+from smagentic.task import InitialTaskStep, PendingTaskStep, Task
 
 
 class Workflow(NamedMagicModel, abstract=True):
@@ -31,6 +25,6 @@ class Workflow(NamedMagicModel, abstract=True):
         raise NotImplementedError
 
     @abstractmethod
-    async def process_step(self, step: PendingTaskStep) -> Action:
-        """Process the given step and return the resulting action."""
+    async def process_step(self, task: Task[PendingTaskStep]) -> Action:
+        """Process the given task's current step and return the resulting action."""
         raise NotImplementedError

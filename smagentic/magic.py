@@ -32,6 +32,16 @@ _unspecified = object()
 MagicContextFrame = dict[type["NamedMagicModel"], dict[str, "NamedMagicModel"]]
 
 
+def _is_parameterized_variant(cls: type) -> bool:
+    # NB: Pydantic prevents us from using __origin__ and __pydantic_generic_metadata__ is not
+    # populated by __init_subclass__, so we need to check ourselves.
+    if getattr(cls, "__origin__", None):
+        return True
+    if getattr(cls, "__pydantic_generic_metadata__", {}).get("origin", None):
+        return True
+    return "[" in cls.__name__
+
+
 @dataclass
 class MagicInstanceContext:
     """Provides heirarchical registration and lookup for NamedMagicModels. Used by default as the
@@ -136,10 +146,12 @@ class MagicModel(BaseModel):
     @classmethod
     def get_base_model(cls: type[MagicModel]) -> type[MagicModel]:
         meta = cls.get_meta_model()
-        if cls == meta:
+        index = cls.mro().index(meta)
+        if index == 0:
             raise ValueError("No base for meta model")
-        base = cls.mro()[-(len(meta.mro()) + 1)]
-        assert issubclass(base, meta)
+        base = cls.mro()[index - 1]
+        if not issubclass(base, MagicModel):
+            raise ValueError(f"Found invalid base {base}")
         return base
 
     @classmethod
@@ -177,6 +189,8 @@ class MagicModel(BaseModel):
         **kwargs,
     ) -> None:
         super().__init_subclass__(**kwargs)
+        if _is_parameterized_variant(cls):
+            return  # Quit early to avoid registering subscripted variant
         if meta:
             if any((key, abstract, default)):
                 raise ValueError(f"{cls}: 'meta' incompatible with other options")

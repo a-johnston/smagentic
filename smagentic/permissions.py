@@ -1,128 +1,151 @@
 import asyncio
 from abc import abstractmethod
+from enum import StrEnum
 from fnmatch import fnmatch
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from smagentic.magic import MagicModel
-from smagentic.tool import ToolKind
-
-if TYPE_CHECKING:
-    from smagentic.task import PendingTaskStep
+from smagentic.util import uuid_str
 
 
-class Permission(MagicModel, abstract=True):
-    allowed: bool
+class ToolKind(StrEnum):
+    Read = "read"
+    Edit = "edit"
+    Delete = "delete"
+    Move = "move"
+    Search = "search"
+    Execute = "execute"
+    Fetch = "fetch"
+    Other = "other"
 
+
+class Rule(MagicModel, abstract=True):
     @abstractmethod
-    def matches(self, requested: Permission) -> bool:
+    def matches(self, requested: Rule) -> bool:
         """Check whether this (configured) permission covers the requested permission."""
         raise NotImplementedError
 
+    def format(self, **kwargs: Any) -> Self:
+        return self
 
-class KindPermission(Permission):
+
+class ToolKindRule(Rule):
     """Matches any permission that involves the same tool kind."""
 
     kind: ToolKind
 
-    def matches(self, requested: Permission) -> bool:
+    def matches(self, requested: Rule) -> bool:
         req_kind = getattr(requested, "kind", None)
         return req_kind == self.kind
 
 
-class PathPermission(Permission):
-    """Matches permissions targeting a path under the given glob pattern."""
+class PathRule(Rule):
+    """Matches a file path with glob rules."""
 
     path: str
-    kind: ToolKind
 
-    def matches(self, requested: Permission) -> bool:
-        if not isinstance(requested, PathPermission):
+    def matches(self, requested: Rule) -> bool:
+        if not isinstance(requested, PathRule):
             return False
-        if requested.kind != self.kind:
+        # TODO: Focus more on how this handles relative paths
+        return Path(requested.path).full_match(self.path)
+
+    def format(self, **kwargs: Any) -> Self:
+        return self.model_copy(update=dict(path=self.path.format(**kwargs)))
+
+
+class CommandRule(Rule):
+    """Matches a command with arguments using fnmatch."""
+
+    command: str
+
+    def matches(self, requested: Rule) -> bool:
+        if not isinstance(requested, CommandRule) or not requested.command:
             return False
-        return fnmatch(requested.path, self.path)
+        return fnmatch(requested.command, self.command)
+
+    def format(self, **kwargs: Any) -> Self:
+        return self.model_copy(update=dict(command=self.command.format(**kwargs)))
 
 
-class ExecutePermission(KindPermission, key="execute"):
-    """Matches execute permissions, optionally filtering by command glob pattern."""
+class Permission(MagicModel):
+    rules: list[Rule] = Field(default_factory=list)
 
-    kind: ToolKind = Field(default=ToolKind.Execute)
-    command: str = ""
+    def format(self, **kwargs: Any) -> Self:
+        return type(self)(rules=[rule.format(**kwargs) for rule in self.rules])
 
-    def matches(self, requested: Permission) -> bool:
-        req_kind = getattr(requested, "kind", None)
-        if req_kind != self.kind:
-            return False
-        if self.command:
-            if not isinstance(requested, ExecutePermission) or not requested.command:
-                return False
-            return fnmatch(requested.command, self.command)
-        return True
+    def matches(self, other: Permission) -> bool:
+        """Returns true if every rule between both permissions matches at least once."""
+        # TODO: Revisit how this works with multiple permissions. For example, if the commands
+        # "ls scratch" and "rm scratch/tmp" are allowed by two different rules, &&'ing the two
+        # together will still be rejected due to no single rule matching the entire request.
+        # Allowing multiple rules to match also means the response for those rules can be
+        # ambiguous. Maybe consume rules from the requested permission match and only return
+        # a response if no disallowed permissions matched a subset of requested rules while all
+        # requested rules matched some allowed permission rule? This sounds better but is also
+        # a bit tricky ie an allowed permission should still be able to match against "used up"
+        # requested rules, although re-matching those rules won't move the needle towards the
+        # entire thing matching.
+        all_rules = [*self.rules, *other.rules]
+        for other_rule in other.rules:
+            for rule in self.rules:
+                if rule.matches(other_rule):
+                    for to_remove in (rule, other_rule):
+                        if to_remove in all_rules:
+                            all_rules.remove(to_remove)
+        return len(all_rules) == 0
 
+    def label(self, allowed: bool) -> LabeledPermission:
+        return LabeledPermission(permission=self, allowed=allowed)
 
-class ReadPermission(KindPermission, key="read"):
-    kind: ToolKind = Field(default=ToolKind.Read)
-
-
-class EditPermission(KindPermission, key="edit"):
-    kind: ToolKind = Field(default=ToolKind.Edit)
-
-
-class DeletePermission(KindPermission, key="delete"):
-    kind: ToolKind = Field(default=ToolKind.Delete)
-
-
-class MovePermission(KindPermission, key="move"):
-    kind: ToolKind = Field(default=ToolKind.Move)
-
-
-class SearchPermission(KindPermission, key="search"):
-    kind: ToolKind = Field(default=ToolKind.Search)
+    @classmethod
+    def from_rules(cls, *rules: Rule) -> Self:
+        return cls(rules=list(rules))
 
 
-class FetchPermission(KindPermission, key="fetch"):
-    kind: ToolKind = Field(default=ToolKind.Fetch)
+class PermissionRequest(BaseModel):
+    title: str
+    permission: Permission
+
+    async def request(self) -> bool:
+        return await request_permission(self)
+
+    def respond(self, allowed: bool, persist: bool) -> PermissionResponse:
+        return PermissionResponse(permission=self.permission.label(allowed), persist=persist)
 
 
-def permission_from_tool_call(
-    kind: ToolKind,
-    path: str | None = None,
-    command: str | None = None,
-) -> Permission:
-    """Build the most specific permission from tool call data."""
-    if path:
-        return PathPermission(path=path, kind=kind, allowed=False)
-    if kind == ToolKind.Execute:
-        return ExecutePermission(command=command or "", allowed=False)
-    return KindPermission(kind=kind, allowed=False)
+class LabeledPermission(MagicModel):
+    permission: Permission
+    allowed: bool
+
+    def test(self, permission: Permission) -> bool | None:
+        return self.allowed if self.permission.matches(permission) else None
+
+
+class PermissionResponse(BaseModel):
+    permission: LabeledPermission
+    persist: bool
 
 
 class Permissions(MagicModel):
-    permissions: list[Permission] = Field(default_factory=list)
+    permissions: list[LabeledPermission] = Field(default_factory=list)
 
-    def test(self, requested: Permission) -> bool | None:
+    def test(self, permission: Permission) -> bool | None:
         """Check configured permissions against a requested permission.
 
         Returns the allowed value of the last configured permission that matches,
         or None if nothing matches.
         """
         for configured in reversed(self.permissions):
-            if configured.matches(requested):
-                return configured.allowed
+            if (allowed := configured.test(permission)) is not None:
+                return allowed
         return None
 
-    def add_permission(self, permission: Permission) -> None:
+    def add_permission(self, permission: LabeledPermission) -> None:
         self.permissions.append(permission)
-
-
-class PermissionResponse(BaseModel):
-    """Response to a permission request."""
-
-    permission: Permission
-    allowed: bool
-    persist: bool
 
 
 class PermissionPrompt(BaseModel):
@@ -132,59 +155,41 @@ class PermissionPrompt(BaseModel):
     The future field is non-serialized — it only exists in-process for the current run.
     """
 
+    task_id: str
     tool_call_id: str
-    title: str
-    permission: Permission
+    request: PermissionRequest
     role: str
-    task: PendingTaskStep
-    future: asyncio.Future[PermissionResponse] | None = Field(default=None, exclude=True)
-
-    model_config: dict[str, Any] = {"arbitrary_types_allowed": True}
+    _future: asyncio.Future[PermissionResponse] = PrivateAttr()
 
 
-def _ensure_prompt_model_built() -> None:
-    """Rebuild PermissionPrompt if forward refs haven't been resolved yet."""
-    if not PermissionPrompt.__pydantic_complete__:
-        from smagentic.task import PendingTaskStep  # noqa: F811
-
-        PermissionPrompt.model_rebuild(_types_namespace={"PendingTaskStep": PendingTaskStep})
-
-
-async def request_permission(permission: Permission, title: str = "") -> bool:
+async def request_permission(request: PermissionRequest) -> bool:
     """Request permission for a tool operation.
 
-    Checks the task's accumulated permissions first. If no policy matches,
-    creates a PermissionPrompt with a future and registers it in AppContext
-    for external resolution (API endpoint, CLI, etc).
+    Checks the task's accumulated permissions first. If no policy matches, registers a
+    PermissionPrompt on AppContext and awaits its future.
 
     Returns True if allowed, False if denied.
     """
-    from smagentic.context import get_task_context, require_app_context
-    from smagentic.util import uuid_str
+    from smagentic.context import get_app_context, get_task_context
 
-    _ensure_prompt_model_built()
     task_ctx = get_task_context()
-    policy = task_ctx.task.role_permissions.get(task_ctx.role, Permissions()).test(permission)
-    if policy is not None:
-        permission.allowed = policy
-        return policy
+    policy = task_ctx.task.role_permissions.get(task_ctx.role, Permissions())
+    if (allowed := policy.test(request.permission)) is not None:
+        return allowed
 
-    app_ctx = require_app_context()
-    future: asyncio.Future[PermissionResponse] = asyncio.get_running_loop().create_future()
+    app_ctx = get_app_context()
     prompt = PermissionPrompt(
+        task_id=task_ctx.task.task_id,
         tool_call_id=uuid_str(),
-        title=title,
-        permission=permission,
+        request=request,
         role=task_ctx.role,
-        task=task_ctx.task,
-        future=future,
     )
+    prompt._future = asyncio.get_running_loop().create_future()
     app_ctx.pending_permissions[prompt.tool_call_id] = prompt
     try:
-        response = await future
+        response = await prompt._future
     finally:
         app_ctx.pending_permissions.pop(prompt.tool_call_id, None)
-    response.permission.allowed = response.allowed
     if response.persist:
         task_ctx.task.add_permission(task_ctx.role, response.permission)
-    return response.allowed
+    return response.permission.allowed

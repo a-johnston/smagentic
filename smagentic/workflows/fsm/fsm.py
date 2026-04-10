@@ -3,9 +3,9 @@ from typing import Annotated, Any
 
 from smagentic.actions import Action, NextAction, PendingAction, StopAction
 from smagentic.queue import PendingTaskStep
-from smagentic.task import FinalizedTaskStep, InitialTaskStep
+from smagentic.task import FinalizedTaskStep, InitialTaskStep, Task
 from smagentic.workflows.fsm.states import State, UserState
-from smagentic.workflows.workflow import ScratchDir, Workflow
+from smagentic.workflows.workflow import Workflow
 
 log = logging.getLogger(__name__)
 
@@ -25,32 +25,24 @@ class StateMachineWorkflow(Workflow):
                     raise ValueError(msg)
 
     def process_initial_step(self, step: InitialTaskStep) -> PendingTaskStep:
-        pending = step.next_task(self.initial_state)
-        scratch_path = self.setup_scratch(step.task_id)
-        if scratch_path is not None:
-            pending.context_put_instance(ScratchDir, ScratchDir(path=str(scratch_path)))
-        return pending
+        return step.next_step(self.initial_state)
 
-    async def process_step(self, step: PendingTaskStep) -> Action:
-        if step.workflow_name != self.name:
-            raise ValueError(f"Mismatched workflow names {step.workflow_name} != {self.name}")
-        if step.state_name not in self.states:
-            raise ValueError(f"State {step.state_name} not defined in workflow {self.name}")
+    async def process_step(self, task: Task[PendingTaskStep]) -> Action:
+        if task.workflow_name != self.name:
+            raise ValueError(f"Mismatched workflow names {task.workflow_name} != {self.name}")
+        if not (state := self.states.get(task.step.state_name)):
+            raise ValueError(f"State {task.step.state_name} not defined in workflow {self.name}")
 
-        state = self.states[step.state_name]
-        result = await state.execute(step)
+        next_task = await state.execute(task)
+        next_state = self.states[next_task.step.state_name]
 
-        if isinstance(result, Action):
-            return result
-
-        next_step = result
-        next_state = self.states[next_step.state_name]
-
-        if isinstance(next_step, FinalizedTaskStep):
-            return StopAction(task=next_step)
+        if isinstance(next_task.step, FinalizedTaskStep):
+            return StopAction(task=next_task.cast(FinalizedTaskStep))
         elif isinstance(next_state, UserState):
             return PendingAction(
-                task=next_step, prompt=next_state.prompt, transitions=next_state.transitions
+                task=next_task.cast(PendingTaskStep),
+                prompt=next_state.prompt,
+                transitions=next_state.transitions,
             )
         else:
-            return NextAction(task=next_step)
+            return NextAction(task=next_task.cast(PendingTaskStep))

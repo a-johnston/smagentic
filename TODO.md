@@ -1,3 +1,8 @@
+permissionr refactor
+- fix errors lol
+- update CLI
+
+
 - No timeout or cancellation for spawned sub-workflows
   - A stuck child blocks the parent forever. The blocked re-queue mechanism is simple (re-check on every `StopAction`) — fine for now but won't scale to many blocked tasks.
   - USER: I agree the re-queue mechanism should be improved, although it isn't a high priority change. For the stuck/blocked workflow, we currently allow the user to submit their own finalized step for the workflow, but there's no cancel mechanism for a step in flight. This would vary by implementation but could be good to add to the api. I think this is good to track but not high prio. 

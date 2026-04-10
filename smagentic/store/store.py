@@ -12,7 +12,7 @@ def status_from_action(action: Action) -> str:
     if isinstance(action, PendingAction):
         return "pending_input"
     if isinstance(action, StopAction):
-        return "error" if action.task.exception else "success"
+        return "error" if action.task.step.exception else "success"
     return "running"
 
 
@@ -53,7 +53,7 @@ class TaskStore(MagicModel, abstract=True):
             results[task_id] = SpawnResult(
                 workflow_name=action.task.workflow_name,
                 status=status_from_action(action),
-                last_message=action.task.message,
+                last_message=action.task.step.message,
             )
         return results
 

@@ -3,14 +3,15 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
+
+from smagentic.task import Task
 
 if TYPE_CHECKING:
     from smagentic.permissions import PermissionPrompt
     from smagentic.runner import Runner
     from smagentic.store.store import TaskStore
-    from smagentic.task import PendingTaskStep
-    from smagentic.toolboxes import Toolbox
     from smagentic.workflows.workflow import Workflow
 
 
@@ -24,8 +25,11 @@ class FileAccess(StrEnum):
 class TaskContext:
     """Execution context for the current task step."""
 
-    task: PendingTaskStep
+    task: Task
     role: str
+
+    def get_scratch_dir(self) -> Path:
+        return get_app_context().scratch_root.expanduser() / self.task.task_id
 
 
 _task_context: ContextVar[TaskContext | None] = ContextVar("_smagentic_task_context", default=None)
@@ -50,10 +54,10 @@ def use_task_context(ctx: TaskContext | None) -> Token[TaskContext | None]:
 class AppContext:
     """Application-wide context for shared configured instances. Not context-local."""
 
+    workflows: dict[str, Workflow]
+    scratch_root: Path
     store: TaskStore
     runner: Runner
-    workflows: dict[str, Workflow] = field(default_factory=dict)
-    toolboxes: dict[str, Toolbox] = field(default_factory=dict)
     pending_permissions: dict[str, PermissionPrompt] = field(default_factory=dict)
 
     async def run_workflow(
@@ -61,7 +65,7 @@ class AppContext:
         workflow_name: str,
         message: str,
         context: dict[str, Any] | None = None,
-        parent_task: PendingTaskStep | None | Literal[""] = "",
+        parent_task: Task | None | Literal[""] = "",
     ) -> str:
         """Run a workflow given by name with an initial message and context. If `parent_task` is
         provided or the argument is omitted and this method is called within a task frame, the new
@@ -84,7 +88,7 @@ class AppContext:
             if parent_task == "" and (task_context := try_get_task_context()):
                 parent_task = task_context.task
             if parent_task:
-                parent_task.spawned_task_ids.append(task_id)
+                parent_task.step.spawned_task_ids.append(task_id)
             return task_id
         available = sorted(self.workflows.keys())
         raise ValueError(f"Unknown workflow '{workflow_name}', available: {available}")
@@ -109,9 +113,10 @@ class AppContext:
         from smagentic.store import MemoryTaskStore
 
         return cls(
+            workflows={wf.name: wf for wf in workflows},
             runner=runner or Runner(),
             store=store or MemoryTaskStore(),
-            workflows={wf.name: wf for wf in workflows},
+            scratch_root=Path("~/.config/smagentic/scratch"),
         )
 
 
@@ -122,7 +127,7 @@ def try_get_app_context() -> AppContext | None:
     return _app_context
 
 
-def require_app_context() -> AppContext:
+def get_app_context() -> AppContext:
     if _app_context:
         return _app_context
     raise RuntimeError("No active AppContext")

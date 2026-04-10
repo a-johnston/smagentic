@@ -1,23 +1,23 @@
 from smagentic.magic import MagicModel
-from smagentic.task import FinalizedTaskStep, PendingTaskStep, TaskStep
+from smagentic.task import FinalizedTaskStep, PendingTaskStep, Task, TaskStep
 
 
 class Action(MagicModel, abstract=True):
-    task: TaskStep
+    task: Task[TaskStep]
 
 
 class NextAction(Action):
-    task: PendingTaskStep
+    task: Task[PendingTaskStep]
 
 
 class PendingAction(Action):
-    task: PendingTaskStep
+    task: Task[PendingTaskStep]
     prompt: str
     transitions: list[str]
 
 
 class StopAction(Action):
-    task: FinalizedTaskStep
+    task: Task[FinalizedTaskStep]
 
 
 AnyAction = NextAction | PendingAction | StopAction

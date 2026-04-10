@@ -84,10 +84,12 @@ def test_handle_task_calls_correct_endpoint():
     mock_resp.json.return_value = {
         "type": "stop",
         "task": {
-            "type": "finalized",
+            "step": {
+                "type": "finalized",
+                "state_name": "done",
+                "message": "ok",
+            },
             "workflow_name": "wf1",
-            "state_name": "done",
-            "message": "ok",
         },
     }
 
@@ -130,9 +132,9 @@ def test_handle_run_posts_initial_task_step():
         call_args = mock_post.call_args
         assert call_args[0][0] == "http://localhost:8000/tasks"
         payload = json.loads(call_args[1]["data"])
-        assert payload["task"]["type"] == "initial"
+        assert payload["task"]["step"]["type"] == "initial"
         assert payload["task"]["workflow_name"] == "my-wf"
-        assert payload["task"]["message"] == "hello"
+        assert payload["task"]["step"]["message"] == "hello"
         assert payload["task"]["context"] == {}
 
 
@@ -190,9 +192,9 @@ def test_handle_permit_posts_deny():
 def test_handle_reply_single_transition_auto_selected():
     from smagentic.actions import PendingAction
     from smagentic.cli import handle_reply
-    from smagentic.task import PendingTaskStep
+    from smagentic.task import PendingTaskStep, Task
 
-    pending = PendingTaskStep(workflow_name="wf", state_name="ask", task_id="t1")
+    pending = Task(step=PendingTaskStep(state_name="ask"), workflow_name="wf", task_id="t1")
     action = PendingAction(task=pending, prompt="What?", transitions=["done"])
 
     get_resp = MagicMock()
@@ -206,16 +208,16 @@ def test_handle_reply_single_transition_auto_selected():
     ):
         handle_reply(_make_args(task_id="t1", message="yes", transition=None))
         payload = json.loads(mock_post.call_args[1]["data"])
-        assert payload["task"]["state_name"] == "done"
-        assert payload["task"]["maybe_previous"]["message"] == "yes"
+        assert payload["task"]["step"]["state_name"] == "done"
+        assert payload["task"]["step"]["maybe_previous"]["message"] == "yes"
 
 
 def test_handle_reply_explicit_transition():
     from smagentic.actions import PendingAction
     from smagentic.cli import handle_reply
-    from smagentic.task import PendingTaskStep
+    from smagentic.task import PendingTaskStep, Task
 
-    pending = PendingTaskStep(workflow_name="wf", state_name="ask", task_id="t1")
+    pending = Task(step=PendingTaskStep(state_name="ask"), workflow_name="wf", task_id="t1")
     action = PendingAction(task=pending, prompt="What?", transitions=["yes", "no"])
 
     get_resp = MagicMock()
@@ -229,15 +231,15 @@ def test_handle_reply_explicit_transition():
     ):
         handle_reply(_make_args(task_id="t1", message="go ahead", transition="yes"))
         payload = json.loads(mock_post.call_args[1]["data"])
-        assert payload["task"]["state_name"] == "yes"
+        assert payload["task"]["step"]["state_name"] == "yes"
 
 
 def test_handle_reply_bad_transition_exits():
     from smagentic.actions import PendingAction
     from smagentic.cli import handle_reply
-    from smagentic.task import PendingTaskStep
+    from smagentic.task import PendingTaskStep, Task
 
-    pending = PendingTaskStep(workflow_name="wf", state_name="ask", task_id="t1")
+    pending = Task(step=PendingTaskStep(state_name="ask"), workflow_name="wf", task_id="t1")
     action = PendingAction(task=pending, prompt="What?", transitions=["yes", "no"])
 
     get_resp = MagicMock()
@@ -265,10 +267,12 @@ def test_handle_host_calls_uvicorn(tmp_path):
 def test_handle_reply_not_pending_exits():
     from smagentic.actions import StopAction
     from smagentic.cli import handle_reply
-    from smagentic.task import FinalizedTaskStep
+    from smagentic.task import FinalizedTaskStep, Task
 
-    finalized = FinalizedTaskStep(
-        workflow_name="wf", state_name="done", task_id="t1", message="done"
+    finalized = Task(
+        step=FinalizedTaskStep(state_name="done", message="done"),
+        workflow_name="wf",
+        task_id="t1",
     )
     action = StopAction(task=finalized)
 

@@ -12,7 +12,7 @@ from rich.table import Table
 from smagentic.actions import Action, PendingAction
 from smagentic.server.app import create_app
 from smagentic.server.routes import SubmitTaskArgs
-from smagentic.task import InitialTaskStep, PendingTaskStep
+from smagentic.task import PendingTaskStep, Task
 
 console = Console()
 err_console = Console(stderr=True)
@@ -65,7 +65,7 @@ def _parse_kv(value: str) -> tuple[str, str]:
     return (k, v)
 
 
-def _submit_task(url: str, task: PendingTaskStep, overwrite: bool = False) -> None:
+def _submit_task(url: str, task: Task[PendingTaskStep], overwrite: bool = False) -> None:
     submit = SubmitTaskArgs(task=task, overwrite=overwrite)
     resp = niquests.post(
         f"{url}/tasks",
@@ -108,8 +108,10 @@ def _handle_pending_reply(action: PendingAction, args) -> None:
         err_console.print(f"[red]Unknown transition {transition!r}. Available: {transitions}[/red]")
         sys.exit(1)
 
-    finalized = action.task.finalize(message=message)
-    _submit_task(args.url, finalized.next_task(transition))
+    next_task = action.task.map_step(
+        lambda step: step.finalize(message=message).next_step(transition)
+    )
+    _submit_task(args.url, next_task)
 
 
 def handle_reply(args) -> None:
@@ -160,7 +162,7 @@ def handle_permit(args) -> None:
 
 def handle_run(args) -> None:
     context = dict(args.context or [])
-    step = InitialTaskStep.create(
+    step = Task.create(
         workflow_name=args.workflow,
         message=args.message,
         context=context,

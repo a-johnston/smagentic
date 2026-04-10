@@ -68,15 +68,13 @@ async def main(task_message: str) -> None:
 
     result = await Runner().run(workflow, task_message)
     if isinstance(result, StopAction):
-        step = result.task
+        step = result.task.step
         if step.exception:
             print(
                 f"Failed: message={step.message!r} exception={step.exception!r}",
                 file=sys.stderr,
             )
             sys.exit(1)
-        print("=" * 60)
-        print(f"Completed in {step.step} steps")
         print("=" * 60)
         print(step.previous.message)
     else:
