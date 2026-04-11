@@ -1,3 +1,4 @@
+from smagentic.code import generate_stubs, make_code_tool
 from smagentic.tool import tool
 
 
@@ -9,14 +10,13 @@ def test_generate_stubs_basic():
         Args:
             path: The file path to read.
         """
-        ...
-
-    from smagentic.code import generate_stubs
+        return ""
 
     stubs = generate_stubs([read_file])
-    assert "def read_file(path: str) -> str:" in stubs
-    assert '"""Read the contents of a file."""' in stubs
-    assert "raise NotImplementedError()" in stubs
+    expected = '''def read_file(path: str) -> str:
+    """Read the contents of a file."""
+    ...'''
+    assert expected in stubs
 
 
 def test_generate_stubs_multiple_tools_and_optional_params():
@@ -28,7 +28,7 @@ def test_generate_stubs_multiple_tools_and_optional_params():
             query: Search query string.
             limit: Max results.
         """
-        ...
+        return ""
 
     @tool
     def delete_item(item_id: int) -> str:
@@ -37,9 +37,7 @@ def test_generate_stubs_multiple_tools_and_optional_params():
         Args:
             item_id: ID of the item to delete.
         """
-        ...
-
-    from smagentic.code import generate_stubs
+        return ""
 
     stubs = generate_stubs([search, delete_item])
 
@@ -55,14 +53,12 @@ def test_generate_stubs_excludes_exiting_tools():
     @tool
     def normal_tool(x: str) -> str:
         """A normal tool."""
-        ...
+        return ""
 
     @tool(return_to_workflow=True)
     def transition_tool(to_state: str) -> str:
         """An exiting tool."""
-        ...
-
-    from smagentic.code import generate_stubs
+        return ""
 
     stubs = generate_stubs([t for t in [normal_tool, transition_tool] if not t.return_to_workflow])
     assert "normal_tool" in stubs
@@ -70,8 +66,6 @@ def test_generate_stubs_excludes_exiting_tools():
 
 
 async def test_run_code_simple_execution():
-    from smagentic.code import make_code_tool
-
     code_tool = make_code_tool([])
     result = await code_tool.get_callable()(code="1 + 2", goal="add numbers")
     assert "3" in result
@@ -86,8 +80,6 @@ async def test_run_code_calls_tool():
             name: Person to greet.
         """
         return f"Hello, {name}!"
-
-    from smagentic.code import make_code_tool
 
     code_tool = make_code_tool([greet])
     result = await code_tool.get_callable()(
@@ -110,8 +102,6 @@ async def test_run_code_multiple_tool_calls():
         results.append(item)
         return f"appended {item}"
 
-    from smagentic.code import make_code_tool
-
     code_tool = make_code_tool([append_item])
     code = """
 append_item("a")
@@ -133,8 +123,6 @@ async def test_run_code_type_check_error():
         """
         return str(a + b)
 
-    from smagentic.code import make_code_tool
-
     code_tool = make_code_tool([add_numbers])
     result = await code_tool.get_callable()(
         code='add_numbers("not_a_number", "also_not")',
@@ -153,8 +141,6 @@ async def test_run_code_tool_error_handling():
         """
         raise RuntimeError("something broke")
 
-    from smagentic.code import make_code_tool
-
     code_tool = make_code_tool([failing_tool])
     result = await code_tool.get_callable()(
         code='failing_tool("test")',
@@ -165,19 +151,16 @@ async def test_run_code_tool_error_handling():
 
 
 async def test_run_code_unknown_function():
-    from smagentic.code import make_code_tool
-
     code_tool = make_code_tool([])
     result = await code_tool.get_callable()(
         code='nonexistent_function("test")',
         goal="test unknown function",
     )
-    assert "error" in result.lower()
+    assert "Runtime error" in result
+    assert "Unknown tool" in result
 
 
 async def test_run_code_captures_stdout():
-    from smagentic.code import make_code_tool
-
     code_tool = make_code_tool([])
     result = await code_tool.get_callable()(
         code='print("hello from sandbox")\n42',
@@ -196,8 +179,6 @@ async def test_run_code_async_tool_handler():
             key: The key to look up.
         """
         return f"value_for_{key}"
-
-    from smagentic.code import make_code_tool
 
     code_tool = make_code_tool([async_lookup])
     result = await code_tool.get_callable()(
@@ -226,12 +207,11 @@ async def test_run_code_excludes_exiting_tools():
         """
         return x
 
-    from smagentic.code import make_code_tool
-
     code_tool = make_code_tool([normal, exiting])
     # Calling the exiting tool should fail since it's excluded
     result = await code_tool.get_callable()(
         code='exiting("test")',
         goal="test exiting tool excluded",
     )
+    assert "exiting" in result
     assert "error" in result.lower()

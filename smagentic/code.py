@@ -1,11 +1,11 @@
 import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Iterable
 from typing import Any
 
 import pydantic_monty
 
-from smagentic.tool import Tool
+from smagentic.tool import Tool, tool
 
 log = logging.getLogger(__name__)
 
@@ -21,7 +21,6 @@ _TYPE_MAP: dict[str, str] = {
 
 
 def _stub_for_tool(t: Tool) -> str:
-    """Generate a Python function stub from a Tool's JSON Schema parameters."""
     props = t.parameters.get("properties", {})
     required = set(t.parameters.get("required", []))
 
@@ -40,37 +39,12 @@ def _stub_for_tool(t: Tool) -> str:
         escaped = t.description.replace('"""', r"\"\"\"")
         lines.append(f'    """{escaped}"""')
 
-    lines.append("    raise NotImplementedError()")
+    lines.append("    ...")
     return "\n".join(lines)
 
 
-def generate_stubs(tools: list[Tool]) -> str:
-    """Convert a list of Tools into Python type stub text for Monty's type checker."""
+def generate_stubs(tools: Iterable[Tool]) -> str:
     return "\n\n".join(_stub_for_tool(t) for t in tools) + "\n"
-
-
-def _wrap_tool_handler(t: Tool) -> Callable[..., Any]:
-    """Wrap a Tool handler into a callable for the start/resume loop.
-
-    Maps positional args to parameter names and handles sync/async dispatch.
-    """
-    param_names = list(t.parameters.get("properties", {}).keys())
-    handler = t.get_callable()
-
-    async def wrapper(*args: Any, **kwargs: Any) -> str:
-        # Map positional args to parameter names
-        merged = dict(zip(param_names, args, strict=False))
-        merged.update(kwargs)
-        try:
-            if inspect.iscoroutinefunction(handler):
-                result = await handler(**merged)
-            else:
-                result = handler(**merged)
-            return str(result) if result is not None else ""
-        except Exception as exc:
-            return f"Error: {exc}"
-
-    return wrapper
 
 
 def make_code_tool(tools: list[Tool]) -> Tool:
@@ -78,10 +52,25 @@ def make_code_tool(tools: list[Tool]) -> Tool:
 
     Tools with return_to_workflow=True are excluded.
     """
-    usable_tools = [t for t in tools if not t.return_to_workflow]
-    stubs = generate_stubs(usable_tools) if usable_tools else ""
-    tool_handlers = {t.name: _wrap_tool_handler(t) for t in usable_tools}
+    usable_tools = {t.name: t for t in tools if not t.return_to_workflow}
+    stubs = generate_stubs(usable_tools.values()) if usable_tools else ""
 
+    async def _call_tool(snapshot: pydantic_monty.FunctionSnapshot) -> Any:
+        if tool := usable_tools.get(snapshot.function_name):
+            try:
+                handler = tool.get_callable()
+                if inspect.iscoroutinefunction(handler):
+                    return_value = await handler(*snapshot.args, **snapshot.kwargs)
+                else:
+                    return_value = handler(*snapshot.args, **snapshot.kwargs)
+                return snapshot.resume(return_value=return_value)
+            except BaseException as exc:
+                return snapshot.resume(exception=exc)
+        else:
+            err = NameError(f"Unknown tool: {snapshot.function_name!r}")
+            return snapshot.resume(exception=err)
+
+    @tool
     async def run_code(code: str, goal: str) -> str:
         """Execute Python code in a sandboxed interpreter with access to available tools.
 
@@ -109,14 +98,7 @@ def make_code_tool(tools: list[Tool]) -> Tool:
             result = monty.start(print_callback=capture_print)
 
             while isinstance(result, pydantic_monty.FunctionSnapshot):
-                handler = tool_handlers.get(result.function_name)
-                if handler is None:
-                    result = result.resume(
-                        exception=NameError(f"Unknown tool: {result.function_name!r}")
-                    )
-                else:
-                    return_value = await handler(*result.args, **dict(result.kwargs))
-                    result = result.resume(return_value=return_value)
+                result = await _call_tool(result)
 
         except pydantic_monty.MontyRuntimeError as exc:
             output = f"Runtime error:\n{exc}"
@@ -130,4 +112,4 @@ def make_code_tool(tools: list[Tool]) -> Tool:
             return f"stdout:\n{stdout}"
         return output
 
-    return Tool.from_function(run_code)
+    return run_code
