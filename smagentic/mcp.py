@@ -1,16 +1,16 @@
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from mcp.client.session import ClientSession
-from mcp.client.stdio import StdioServerParameters, stdio_client
-from mcp.client.streamable_http import streamablehttp_client
-from mcp.types import TextContent
 from pydantic import Field
 
 from smagentic.magic import MagicModel
 from smagentic.tool import Tool
 from smagentic.toolboxes import Toolbox
+
+if TYPE_CHECKING:
+    from mcp.client.session import ClientSession
+
 
 log = logging.getLogger(__name__)
 
@@ -36,9 +36,15 @@ class McpToolbox(Toolbox):
     transport: McpTransport
 
     _exit_stack: AsyncExitStack | None = None
-    _session: ClientSession | None = None
+    _any_session: Any = None
+
+    @property
+    def _session(self) -> ClientSession | None:
+        return self._any_session
 
     async def connect(self) -> None:
+        from mcp.client.session import ClientSession
+
         if self._session is not None:
             return
 
@@ -48,14 +54,14 @@ class McpToolbox(Toolbox):
         read_stream, write_stream = await stack.enter_async_context(self._open_transport())
         session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
         await session.initialize()
-        self._session = session
+        self._any_session = session
         log.info("MCP toolbox '%s' connected", self.name)
 
     async def close(self) -> None:
         if self._exit_stack is not None:
             await self._exit_stack.aclose()
             self._exit_stack = None
-            self._session = None
+            self._any_session = None
             log.info("MCP toolbox '%s' closed", self.name)
 
     async def get_tools(self) -> list[Tool]:
@@ -85,6 +91,8 @@ class McpToolbox(Toolbox):
         )
 
     def _open_transport(self) -> Any:
+        from mcp.client.stdio import StdioServerParameters, stdio_client
+
         match self.transport:
             case StdioMcpTransport():
                 return stdio_client(
@@ -104,12 +112,16 @@ class McpToolbox(Toolbox):
 
 
 def _extract_text(content: list[Any]) -> str:
+    from mcp.types import TextContent
+
     parts = [block.text for block in content if isinstance(block, TextContent)]
     return "\n".join(parts)
 
 
 @asynccontextmanager
 async def _streamable_http_adapter(url: str, headers: dict[str, str] | None):
+    from mcp.client.streamable_http import streamablehttp_client
+
     """Adapt streamablehttp_client (yields 3-tuple) to yield (read, write)."""
     async with streamablehttp_client(url, headers=headers) as (read, write, _get_sid):
         yield read, write

@@ -8,12 +8,10 @@ Usage:
 import asyncio
 import sys
 
-from smagentic import (
-    CommonAgent,
-    Runner,
-    StopAction,
-)
+from smagentic.actions import StopAction
+from smagentic.agents import CommonAgent
 from smagentic.providers import AnthropicProvider
+from smagentic.runner import Runner
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
 
 IMPLEMENTER_PROMPT = """\

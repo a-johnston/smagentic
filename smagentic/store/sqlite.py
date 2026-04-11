@@ -1,9 +1,10 @@
 # smagentic/store_sqlite.py
 import json
 from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
-import aiosqlite
+if TYPE_CHECKING:
+    import aiosqlite
 
 from smagentic.actions import Action
 from smagentic.store.store import TaskStore, status_from_action
@@ -64,6 +65,8 @@ class SqliteTaskStore(TaskStore):
         await self.close()
 
     async def open(self) -> None:
+        import aiosqlite
+
         self._conn = await aiosqlite.connect(self._db_path)
         await _run_migrations(self._conn)
 

@@ -1,7 +1,6 @@
 from collections.abc import Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import ollama
 from pydantic import PrivateAttr
 
 from smagentic.messages import (
@@ -17,14 +16,21 @@ from smagentic.providers.provider import Provider
 from smagentic.tool import Tool
 from smagentic.util import uuid_str
 
+if TYPE_CHECKING:
+    import ollama
+
 
 class OllamaProvider(Provider, key="ollama"):
     host: str = "http://localhost:11434"
 
-    _client: ollama.AsyncClient = PrivateAttr()
+    _client: Any = PrivateAttr(default=None)
 
-    def model_post_init(self, __context: Any) -> None:
-        self._client = ollama.AsyncClient(host=self.host)
+    def _get_client(self) -> ollama.AsyncClient:
+        import ollama
+
+        if not self._client:
+            self._client = ollama.AsyncClient(host=self.host)
+        return self._client
 
     async def complete(
         self,
@@ -37,7 +43,7 @@ class OllamaProvider(Provider, key="ollama"):
         for message in messages:
             ollama_messages.extend(_to_ollama_message(message))
 
-        response = await self._client.chat(
+        response = await self._get_client().chat(
             model=self.model,
             messages=ollama_messages,
             tools=[_to_ollama_tool(t) for t in tools] if tools else None,
@@ -51,6 +57,8 @@ class OllamaProvider(Provider, key="ollama"):
 
 
 def _to_ollama_message(msg: Message) -> Iterator[dict[str, Any]]:
+    import ollama
+
     if isinstance(msg, ToolMessage):
         for result in msg.tool_results:
             yield ollama.Message(
@@ -86,6 +94,8 @@ def _to_ollama_tool(tool: Tool) -> dict[str, Any]:
 
 
 def _to_ollama_tool_call(call: ToolCall) -> ollama.Message.ToolCall:
+    import ollama
+
     function = ollama.Message.ToolCall.Function(
         name=call.name,
         arguments=call.kwargs,

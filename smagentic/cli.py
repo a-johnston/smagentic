@@ -4,13 +4,11 @@ import sys
 from pathlib import Path
 
 import niquests
-import uvicorn
 from rich import print_json
 from rich.console import Console
 from rich.table import Table
 
 from smagentic.actions import Action, PendingAction
-from smagentic.server.app import create_app
 from smagentic.server.routes import SubmitTaskArgs
 from smagentic.task import PendingTaskStep, Task
 
@@ -178,6 +176,9 @@ def handle_run(args) -> None:
 
 
 def handle_host(args) -> None:
+    import uvicorn
+
+    from smagentic.server.app import create_app
 
     app = create_app(args.configs, db_path=args.db_path)
     uvicorn.run(app, host=args.host, port=args.port)

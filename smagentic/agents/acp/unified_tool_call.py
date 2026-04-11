@@ -1,15 +1,16 @@
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from acp.schema import (
-    ContentToolCallContent,
-    FileEditToolCallContent,
-    TerminalToolCallContent,
-    ToolCallLocation,
-    ToolCallStart,
-    ToolCallStatus,
-    ToolCallUpdate,
-    ToolKind,
-)
+if TYPE_CHECKING:
+    from acp.schema import (
+        ContentToolCallContent,
+        FileEditToolCallContent,
+        TerminalToolCallContent,
+        ToolCallLocation,
+        ToolCallStart,
+        ToolCallStatus,
+        ToolCallUpdate,
+        ToolKind,
+    )
 
 
 class UnifiedToolCall:

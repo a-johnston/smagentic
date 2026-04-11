@@ -255,7 +255,7 @@ def test_handle_host_calls_uvicorn(tmp_path):
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text("workflows: {}\n")
 
-    with patch("uvicorn.run") as mock_run, patch("smagentic.cli.create_app") as mock_create:
+    with patch("uvicorn.run") as mock_run, patch("smagentic.server.app.create_app") as mock_create:
         mock_create.return_value = MagicMock()
         handle_host(_make_args(configs=[cfg], host="127.0.0.1", port=8000, db_path=None))
         mock_create.assert_called_once_with([cfg], db_path=None)

@@ -1,22 +1,18 @@
-import asyncio
-import contextlib
 import logging
 import os
 from abc import abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from acp import spawn_agent_process, text_block
-from acp.client import ClientSideConnection
-from acp.schema import (
-    HttpMcpServer,
-    PromptResponse,
-)
 from pydantic import PrivateAttr
 
-from smagentic.agents.acp.client import AcpClient
 from smagentic.agents.acp.tool_server import ToolServer
 from smagentic.agents.session import Session
 from smagentic.magic import MagicModel
+
+if TYPE_CHECKING:
+    from acp.client import ClientSideConnection
+
+    from smagentic.agents.acp.client import AcpClient
 
 log = logging.getLogger(__name__)
 
@@ -46,14 +42,23 @@ class AcpTransport(MagicModel, abstract=True):
 class StdioAcpTransport(AcpTransport):
     command: list[str]
 
-    _client: AcpClient = PrivateAttr(default_factory=AcpClient)
-    _conn: ClientSideConnection | None = PrivateAttr(default=None)
+    _any_client: Any = PrivateAttr(default=None)
+    _conn: Any = PrivateAttr(default=None)
     _cm: Any | None = PrivateAttr(default=None)
     _tool_servers: dict[str, ToolServer] = PrivateAttr(default_factory=dict)
     _sessions: dict[str, Session] = PrivateAttr(default_factory=dict)
-    _prompt_tasks: dict[str, asyncio.Task[PromptResponse]] = PrivateAttr(default_factory=dict)
+
+    @property
+    def _client(self) -> AcpClient:
+        from smagentic.agents.acp.client import AcpClient
+
+        if not self._any_client:
+            self._any_client = AcpClient()
+        return self._any_client
 
     async def _ensure_connected(self) -> ClientSideConnection:
+        from acp import spawn_agent_process
+
         if self._conn is None:
             cmd, *args = self.command
             cm = spawn_agent_process(self._client, cmd, *args)
@@ -79,6 +84,8 @@ class StdioAcpTransport(AcpTransport):
         return self._tool_servers[await self._ensure_session(session)]
 
     async def run(self, input: str, session: Session) -> str:
+        from acp import text_block
+
         conn = await self._ensure_connected()
         session_id = await self._ensure_session(session)
 
@@ -87,6 +94,8 @@ class StdioAcpTransport(AcpTransport):
         return self._client.collected_response(session_id)
 
     async def create_session(self) -> Session:
+        from acp.schema import HttpMcpServer
+
         conn = await self._ensure_connected()
         tool_server = ToolServer()
         await tool_server.start()
@@ -107,10 +116,6 @@ class StdioAcpTransport(AcpTransport):
         if not (session_id := session.session_id):
             return
         self._sessions.pop(session_id, None)
-        if prompt_task := self._prompt_tasks.pop(session_id, None):
-            prompt_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await prompt_task
         if tool_server := self._tool_servers.pop(session_id, None):
             await tool_server.close()
             conn = await self._ensure_connected()

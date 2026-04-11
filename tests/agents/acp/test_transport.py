@@ -9,8 +9,8 @@ from acp.schema import (
 )
 from acp.schema import ToolKind as AcpToolKind
 
-from smagentic.agents.acp.client import _map_tool_kind
-from smagentic.agents.acp.transport import AcpClient, StdioAcpTransport
+from smagentic.agents.acp.client import AcpClient, _map_tool_kind
+from smagentic.agents.acp.transport import StdioAcpTransport
 from smagentic.agents.session import Session
 from smagentic.context import AppContext, TaskContext, use_app_context, use_task_context
 from smagentic.permissions import (
@@ -23,7 +23,7 @@ from smagentic.permissions import (
 )
 from smagentic.task import PendingTaskStep, Task
 
-_spawn_agent_process = "smagentic.agents.acp.transport.spawn_agent_process"
+_spawn_agent_process = "acp.spawn_agent_process"
 
 
 def _make_mock_conn(session_id: str = "test-session-id") -> MagicMock:

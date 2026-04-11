@@ -1,7 +1,6 @@
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import anthropic
 from pydantic import PrivateAttr
 
 from smagentic.messages import (
@@ -17,12 +16,19 @@ from smagentic.messages import (
 from smagentic.providers.provider import Provider
 from smagentic.tool import Tool
 
+if TYPE_CHECKING:
+    import anthropic
+
 
 class AnthropicProvider(Provider):
-    _client: anthropic.AsyncAnthropic = PrivateAttr()
+    _client: Any = PrivateAttr(default=None)
 
-    def model_post_init(self, __context: Any) -> None:
-        self._client = anthropic.AsyncAnthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+    def _get_client(self) -> anthropic.AsyncAnthropic:
+        import anthropic
+
+        if not self._client:
+            self._client = anthropic.AsyncAnthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+        return self._client
 
     async def get_message(
         self,
@@ -40,7 +46,7 @@ class AnthropicProvider(Provider):
         if tools:
             kwargs["tools"] = [_to_anthropic_tool(t) for t in tools]
 
-        response: anthropic.types.Message = await self._client.messages.create(**kwargs)
+        response: anthropic.types.Message = await self._get_client().messages.create(**kwargs)
 
         content: list[Content] = []
         for block in response.content:

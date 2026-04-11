@@ -3,9 +3,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
-
-from fastapi import FastAPI
+from typing import TYPE_CHECKING, Any
 
 from smagentic.actions import NextAction
 from smagentic.config import Config
@@ -15,6 +13,9 @@ from smagentic.runner import Runner
 from smagentic.server import routes
 from smagentic.store import MemoryTaskStore, SqliteTaskStore, TaskStore
 from smagentic.toolboxes import Toolbox
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +38,8 @@ async def _close_toolboxes(toolboxes: dict[str, Toolbox]) -> None:
 
 
 def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI:
+    from fastapi import FastAPI
+
     configs = [Config.load(p) for p in config_paths]
 
     workflows: dict[str, Any] = {}

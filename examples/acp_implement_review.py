@@ -17,9 +17,11 @@ Requirements:
 import asyncio
 import sys
 
-from smagentic import AcpAgent, CommonAgent, Runner, StopAction
+from smagentic.actions import StopAction
+from smagentic.agents import AcpAgent, CommonAgent
 from smagentic.agents.acp.transport import StdioAcpTransport
 from smagentic.providers import AnthropicProvider
+from smagentic.runner import Runner
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState
 
 # The ACP agent receives the tool preamble automatically; this prompt only needs

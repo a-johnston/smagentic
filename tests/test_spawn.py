@@ -1,7 +1,7 @@
 import pytest
 
-from smagentic import CommonAgent
 from smagentic.actions import NextAction, StopAction
+from smagentic.agents import CommonAgent
 from smagentic.context import AppContext, use_app_context
 from smagentic.messages import AssistantMessage, TextContent, ToolCall
 from smagentic.store.store import MemoryTaskStore

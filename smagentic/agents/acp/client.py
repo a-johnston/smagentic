@@ -1,5 +1,4 @@
 import logging
-from collections.abc import Callable, Coroutine
 from typing import Any
 
 from acp import (
@@ -36,11 +35,6 @@ from smagentic.permissions import (
 )
 
 log = logging.getLogger(__name__)
-
-type PermissionHandler = Callable[
-    [list[PermissionOption], str, ToolCallUpdate],
-    Coroutine[Any, Any, RequestPermissionResponse],
-]
 
 
 def _map_tool_kind(acp_kind: str | None) -> ToolKind:

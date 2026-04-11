@@ -1,3 +1,4 @@
+from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -187,7 +188,6 @@ def test_extract_text_empty():
 
 def _patch_mcp_connect(session):
     """Patch the MCP transport and session creation to use the mock session."""
-    from contextlib import asynccontextmanager
 
     @asynccontextmanager
     async def fake_stdio_client(*args, **kwargs):
@@ -203,8 +203,7 @@ def _patch_mcp_connect(session):
         async def __aexit__(self, *args):
             pass
 
-    return patch.multiple(
-        "smagentic.mcp",
-        ClientSession=FakeSessionCM,
-        stdio_client=fake_stdio_client,
-    )
+    stack = ExitStack()
+    stack.enter_context(patch("mcp.client.session.ClientSession", FakeSessionCM))
+    stack.enter_context(patch("mcp.client.stdio.stdio_client", fake_stdio_client))
+    return stack

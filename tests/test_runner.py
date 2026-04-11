@@ -1,7 +1,8 @@
 import pytest
 
-from smagentic import CommonAgent, Runner
 from smagentic.actions import NextAction, PendingAction, StopAction
+from smagentic.agents import CommonAgent
+from smagentic.runner import Runner
 from smagentic.task import Task
 from smagentic.workflows.fsm import AgentState, StateMachineWorkflow, TerminalState, UserState
 from tests.helpers import MockProvider, make_transition_response, runner_in_context

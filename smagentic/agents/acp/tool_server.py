@@ -2,25 +2,24 @@ import asyncio
 import contextlib
 import inspect
 import logging
-from typing import Any
-
-import mcp.types as mcp_types
-import uvicorn
-from mcp import ServerSession
-from mcp.server.lowlevel.server import NotificationOptions
-from mcp.server.lowlevel.server import Server as McpServer
-from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from starlette.applications import Starlette
-from starlette.routing import Mount
+from typing import TYPE_CHECKING, Any
 
 from smagentic.messages import ToolCall, ToolResult
 from smagentic.tool import Tool
 
+if TYPE_CHECKING:
+    import mcp
+    from mcp import ServerSession
+    from mcp.server.lowlevel.server import Server
+    from starlette.applications import Starlette
+
 log = logging.getLogger(__name__)
 
 
-def _tool_to_mcp(tool: Tool) -> mcp_types.Tool:
-    return mcp_types.Tool(
+def _tool_to_mcp(tool: Tool) -> mcp.types.Tool:
+    import mcp
+
+    return mcp.types.Tool(
         name=tool.name,
         description=tool.description,
         inputSchema=tool.parameters,
@@ -34,6 +33,8 @@ class ToolServer:
     """
 
     def __init__(self) -> None:
+        from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+
         self._tools: dict[str, Tool] = {}
         self._mcp_server = self._build_mcp_server()
         self._session_manager = StreamableHTTPSessionManager(
@@ -93,8 +94,10 @@ class ToolServer:
         self._exiting_results = []
         return ret
 
-    def _build_mcp_server(self) -> McpServer:
-        server = McpServer("smagentic-tools")
+    def _build_mcp_server(self) -> Server:
+        from mcp.server.lowlevel.server import NotificationOptions, Server
+
+        server = Server("smagentic-tools")
 
         # Advertise tools.listChanged capability so clients know to watch for notifications.
         _orig_create_init = server.create_initialization_options
@@ -107,12 +110,14 @@ class ToolServer:
         server.create_initialization_options = _create_init_with_tools_changed  # type: ignore[assignment]
 
         @server.list_tools()
-        async def list_tools() -> list[mcp_types.Tool]:
+        async def list_tools() -> list[mcp.types.Tool]:
             self.try_cache_session()
             return [_tool_to_mcp(t) for t in self._tools.values()]
 
         @server.call_tool()
-        async def call_tool(name: str, arguments: dict[str, Any]) -> list[mcp_types.TextContent]:
+        async def call_tool(name: str, arguments: dict[str, Any]) -> list[mcp.types.TextContent]:
+            import mcp
+
             self.try_cache_session()
             tool = self._tools.get(name)
             if tool is None:
@@ -133,11 +138,14 @@ class ToolServer:
                 )
                 self._exiting_results.append(tool_result)
             text = str(result) if result is not None else ""
-            return [mcp_types.TextContent(type="text", text=text)]
+            return [mcp.types.TextContent(type="text", text=text)]
 
         return server
 
     def _build_asgi_app(self) -> Starlette:
+        from starlette.applications import Starlette
+        from starlette.routing import Mount
+
         return Starlette(
             routes=[
                 Mount("/mcp", app=self._session_manager.handle_request),
@@ -145,6 +153,8 @@ class ToolServer:
         )
 
     async def start(self) -> None:
+        import uvicorn
+
         app = self._build_asgi_app()
 
         config = uvicorn.Config(
