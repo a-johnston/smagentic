@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.table import Table
 
 from smagentic.actions import Action, PendingAction
+from smagentic.permissions import PermissionPrompt
 from smagentic.server.routes import SubmitTaskArgs
 from smagentic.task import PendingTaskStep, Task
 
@@ -129,32 +130,42 @@ def handle_reply(args) -> None:
 def handle_permissions(args) -> None:
     resp = niquests.get(f"{args.url}/permissions")
     resp.raise_for_status()
-    prompts = resp.json()
-    if not prompts:
+    raw = resp.json()
+    if not raw:
         console.print("[dim]No pending permissions.[/dim]")
         return
-    table = Table("Tool Call ID", "Title", "Permission", "Role", "Task ID")
+    prompts = [PermissionPrompt.model_validate(p) for p in raw]
+    table = Table("Tool Call ID", "Task ID", "Title", "Permission", "Role")
     for p in prompts:
         table.add_row(
-            p["tool_call_id"],
-            p["title"],
-            str(p["permission"]),
-            p["role"],
-            p["task_id"],
+            p.tool_call_id,
+            p.task_id,
+            p.request.title,
+            str(p.request.permission.model_dump()),
+            p.role,
         )
     console.print(table)
 
 
 def handle_permit(args) -> None:
+    resp = niquests.get(f"{args.url}/permissions")
+    resp.raise_for_status()
+    prompts = [PermissionPrompt.model_validate(p) for p in resp.json()]
+    prompt = next((p for p in prompts if p.tool_call_id == args.tool_call_id), None)
+    if prompt is None:
+        err_console.print(f"[red]Permission request {args.tool_call_id!r} not found[/red]")
+        sys.exit(1)
+
     allowed = args.decision.lower() in ("y", "yes", "allow", "true", "1")
-    persist = args.persist
+    response = prompt.request.respond(allowed, args.persist)
     resp = niquests.post(
         f"{args.url}/permissions/{args.tool_call_id}",
-        json={"allowed": allowed, "persist": persist},
+        data=response.model_dump_json(),
+        headers={"content-type": "application/json"},
     )
     resp.raise_for_status()
     decision = "Allowed" if allowed else "Denied"
-    suffix = " (persisted)" if persist else ""
+    suffix = " (persisted)" if args.persist else ""
     console.print(f"{decision}{suffix}: {args.tool_call_id}")
 
 

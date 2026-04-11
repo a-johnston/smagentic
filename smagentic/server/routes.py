@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from smagentic.actions import AnyAction, NextAction, StopAction
 from smagentic.context import AppContext, get_app_context
 from smagentic.magic import MagicModel
-from smagentic.permissions import PermissionResponse
+from smagentic.permissions import PermissionPrompt, PermissionResponse
 from smagentic.store import status_from_action
 from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep, Task
 
@@ -112,24 +112,9 @@ async def get_workflow(workflow_name: str, ctx: ConfiguredAppContext) -> dict[st
     return workflow.model_dump()
 
 
-class PermissionSummary(BaseModel):
-    tool_call_id: str
-    title: str
-    permission: dict[str, Any]
-    role: str
-
-
 @router.get("/permissions")
-async def list_permissions(ctx: ConfiguredAppContext) -> list[PermissionSummary]:
-    return [
-        PermissionSummary(
-            tool_call_id=p.tool_call_id,
-            title=p.request.title,
-            permission=p.request.permission.model_dump(),
-            role=p.role,
-        )
-        for p in ctx.pending_permissions.values()
-    ]
+async def list_permissions(ctx: ConfiguredAppContext) -> list[PermissionPrompt]:
+    return list(ctx.pending_permissions.values())
 
 
 @router.post("/permissions/{tool_call_id}")

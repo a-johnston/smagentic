@@ -162,31 +162,52 @@ def test_handle_permissions_calls_correct_endpoint():
         mock_resp.raise_for_status.assert_called_once()
 
 
+def _make_permission_prompt_json(tool_call_id: str) -> dict:
+    return {
+        "task_id": "task-1",
+        "tool_call_id": tool_call_id,
+        "request": {
+            "title": "Read file",
+            "permission": {"rules": [{"type": "tool_kind", "kind": "read"}]},
+        },
+        "role": "agent",
+    }
+
+
 def test_handle_permit_posts_allow():
     from smagentic.cli import handle_permit
 
-    mock_resp = MagicMock()
+    mock_get_resp = MagicMock()
+    mock_get_resp.json.return_value = [_make_permission_prompt_json("tc-1")]
+    mock_post_resp = MagicMock()
 
-    with patch("niquests.post", return_value=mock_resp) as mock_post:
+    with (
+        patch("niquests.get", return_value=mock_get_resp),
+        patch("niquests.post", return_value=mock_post_resp) as mock_post,
+    ):
         handle_permit(_make_args(tool_call_id="tc-1", decision="yes", persist=False))
-        mock_post.assert_called_once_with(
-            "http://localhost:8000/permissions/tc-1",
-            json={"allowed": True, "persist": False},
-        )
-        mock_resp.raise_for_status.assert_called_once()
+        mock_post.assert_called_once()
+        body = json.loads(mock_post.call_args[1]["data"])
+        assert body["persist"] is False
+        assert body["permission"]["allowed"] is True
+        mock_post_resp.raise_for_status.assert_called_once()
 
 
 def test_handle_permit_posts_deny():
     from smagentic.cli import handle_permit
 
-    mock_resp = MagicMock()
+    mock_get_resp = MagicMock()
+    mock_get_resp.json.return_value = [_make_permission_prompt_json("tc-2")]
+    mock_post_resp = MagicMock()
 
-    with patch("niquests.post", return_value=mock_resp) as mock_post:
+    with (
+        patch("niquests.get", return_value=mock_get_resp),
+        patch("niquests.post", return_value=mock_post_resp) as mock_post,
+    ):
         handle_permit(_make_args(tool_call_id="tc-2", decision="no", persist=True))
-        mock_post.assert_called_once_with(
-            "http://localhost:8000/permissions/tc-2",
-            json={"allowed": False, "persist": True},
-        )
+        body = json.loads(mock_post.call_args[1]["data"])
+        assert body["persist"] is True
+        assert body["permission"]["allowed"] is False
 
 
 def test_handle_reply_single_transition_auto_selected():
