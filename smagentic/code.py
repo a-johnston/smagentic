@@ -59,7 +59,7 @@ def _wrap_tool_handler(t: Tool) -> Callable[..., Any]:
 
     async def wrapper(*args: Any, **kwargs: Any) -> str:
         # Map positional args to parameter names
-        merged = dict(zip(param_names, args, strict=False))
+        merged = dict(zip(param_names, args))
         merged.update(kwargs)
         try:
             if inspect.iscoroutinefunction(handler):
@@ -121,8 +121,7 @@ def make_code_tool(tools: list[Tool]) -> Tool:
         except pydantic_monty.MontyRuntimeError as exc:
             output = f"Runtime error:\n{exc}"
         else:
-            assert isinstance(result, pydantic_monty.MontyComplete)
-            output = str(result.output) if result.output is not None else ""
+            output = str(result.output) if result.output is not None else ""  # type: ignore[union-attr]
 
         stdout = "".join(stdout_parts)
         if stdout and output:
