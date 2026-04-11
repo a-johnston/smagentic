@@ -49,6 +49,28 @@ def test_generate_stubs_multiple_tools_and_optional_params():
     assert stubs.count("def ") == 2
 
 
+def test_generate_stubs_nested_types():
+    @tool
+    def my_tool(
+        a: str,
+        b: int,
+        c: float,
+        d: bool,
+        e: list[int],
+        f: dict[str, list[float]],
+    ) -> str:
+        """Tool with nested types."""
+        return ""
+
+    stubs = generate_stubs([my_tool])
+    assert "a: str" in stubs
+    assert "b: int" in stubs
+    assert "c: float" in stubs
+    assert "d: bool" in stubs
+    assert "e: list[int]" in stubs
+    assert "f: dict[str, list[float]]" in stubs
+
+
 def test_generate_stubs_excludes_exiting_tools():
     @tool
     def normal_tool(x: str) -> str:

@@ -20,13 +20,25 @@ _TYPE_MAP: dict[str, str] = {
 }
 
 
+def _schema_to_type(schema: dict[str, Any]) -> str:
+    """Convert a JSON Schema property to a Python type annotation string."""
+    base = _TYPE_MAP.get(schema.get("type", ""), "str")
+    if base == "list" and "items" in schema:
+        inner = _schema_to_type(schema["items"])
+        return f"list[{inner}]"
+    if base == "dict" and "additionalProperties" in schema:
+        value = _schema_to_type(schema["additionalProperties"])
+        return f"dict[str, {value}]"
+    return base
+
+
 def _stub_for_tool(t: Tool) -> str:
     props = t.parameters.get("properties", {})
     required = set(t.parameters.get("required", []))
 
     params: list[str] = []
     for name, schema in props.items():
-        py_type = _TYPE_MAP.get(schema.get("type", ""), "str")
+        py_type = _schema_to_type(schema)
         if name in required:
             params.append(f"{name}: {py_type}")
         else:
