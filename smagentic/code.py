@@ -59,7 +59,7 @@ def _wrap_tool_handler(t: Tool) -> Callable[..., Any]:
 
     async def wrapper(*args: Any, **kwargs: Any) -> str:
         # Map positional args to parameter names
-        merged = dict(zip(param_names, args))
+        merged = dict(zip(param_names, args, strict=False))
         merged.update(kwargs)
         try:
             if inspect.iscoroutinefunction(handler):

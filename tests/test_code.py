@@ -120,3 +120,118 @@ append_item("c")
 """
     await code_tool.get_callable()(code=code, goal="append items")
     assert results == ["a", "b", "c"]
+
+
+async def test_run_code_type_check_error():
+    @tool
+    def add_numbers(a: int, b: int) -> str:
+        """Add two numbers.
+
+        Args:
+            a: First number.
+            b: Second number.
+        """
+        return str(a + b)
+
+    from smagentic.code import make_code_tool
+
+    code_tool = make_code_tool([add_numbers])
+    result = await code_tool.get_callable()(
+        code='add_numbers("not_a_number", "also_not")',
+        goal="test type error",
+    )
+    assert "Type check error" in result
+
+
+async def test_run_code_tool_error_handling():
+    @tool
+    def failing_tool(x: str) -> str:
+        """A tool that always fails.
+
+        Args:
+            x: Input value.
+        """
+        raise RuntimeError("something broke")
+
+    from smagentic.code import make_code_tool
+
+    code_tool = make_code_tool([failing_tool])
+    result = await code_tool.get_callable()(
+        code='failing_tool("test")',
+        goal="test error handling",
+    )
+    # The tool error is returned as a string, not raised
+    assert "Error: something broke" in result
+
+
+async def test_run_code_unknown_function():
+    from smagentic.code import make_code_tool
+
+    code_tool = make_code_tool([])
+    result = await code_tool.get_callable()(
+        code='nonexistent_function("test")',
+        goal="test unknown function",
+    )
+    assert "error" in result.lower()
+
+
+async def test_run_code_captures_stdout():
+    from smagentic.code import make_code_tool
+
+    code_tool = make_code_tool([])
+    result = await code_tool.get_callable()(
+        code='print("hello from sandbox")\n42',
+        goal="test stdout",
+    )
+    assert "hello from sandbox" in result
+    assert "42" in result
+
+
+async def test_run_code_async_tool_handler():
+    @tool
+    async def async_lookup(key: str) -> str:
+        """Look up a value asynchronously.
+
+        Args:
+            key: The key to look up.
+        """
+        return f"value_for_{key}"
+
+    from smagentic.code import make_code_tool
+
+    code_tool = make_code_tool([async_lookup])
+    result = await code_tool.get_callable()(
+        code='async_lookup("foo")',
+        goal="test async handler",
+    )
+    assert "value_for_foo" in result
+
+
+async def test_run_code_excludes_exiting_tools():
+    @tool
+    def normal(x: str) -> str:
+        """Normal tool.
+
+        Args:
+            x: Input.
+        """
+        return x
+
+    @tool(return_to_workflow=True)
+    def exiting(x: str) -> str:
+        """Exiting tool.
+
+        Args:
+            x: Input.
+        """
+        return x
+
+    from smagentic.code import make_code_tool
+
+    code_tool = make_code_tool([normal, exiting])
+    # Calling the exiting tool should fail since it's excluded
+    result = await code_tool.get_callable()(
+        code='exiting("test")',
+        goal="test exiting tool excluded",
+    )
+    assert "error" in result.lower()
