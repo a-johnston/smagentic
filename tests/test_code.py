@@ -67,3 +67,56 @@ def test_generate_stubs_excludes_exiting_tools():
     stubs = generate_stubs([t for t in [normal_tool, transition_tool] if not t.return_to_workflow])
     assert "normal_tool" in stubs
     assert "transition_tool" not in stubs
+
+
+async def test_run_code_simple_execution():
+    from smagentic.code import make_code_tool
+
+    code_tool = make_code_tool([])
+    result = await code_tool.get_callable()(code="1 + 2", goal="add numbers")
+    assert "3" in result
+
+
+async def test_run_code_calls_tool():
+    @tool
+    def greet(name: str) -> str:
+        """Greet someone.
+
+        Args:
+            name: Person to greet.
+        """
+        return f"Hello, {name}!"
+
+    from smagentic.code import make_code_tool
+
+    code_tool = make_code_tool([greet])
+    result = await code_tool.get_callable()(
+        code='greet("World")',
+        goal="test greeting",
+    )
+    assert "Hello, World!" in result
+
+
+async def test_run_code_multiple_tool_calls():
+    results = []
+
+    @tool
+    def append_item(item: str) -> str:
+        """Append an item to the list.
+
+        Args:
+            item: Item to append.
+        """
+        results.append(item)
+        return f"appended {item}"
+
+    from smagentic.code import make_code_tool
+
+    code_tool = make_code_tool([append_item])
+    code = """
+append_item("a")
+append_item("b")
+append_item("c")
+"""
+    await code_tool.get_callable()(code=code, goal="append items")
+    assert results == ["a", "b", "c"]
