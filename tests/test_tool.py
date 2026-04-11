@@ -49,6 +49,26 @@ def test_param_type_and_docstring_parsing():
     assert get_prop(my_tool, "encoding")["description"] == "Optional character encoding."
 
 
+def test_param_with_default_is_not_required():
+    @tool
+    def my_tool(a: int = 123):
+        """Test."""
+        ...
+
+    assert "a" not in my_tool.parameters.get("required", [])
+    assert get_prop(my_tool, "a")["type"] == "integer"
+
+
+def test_nullable_param_without_default_is_required():
+    @tool
+    def my_tool(a: int | None):
+        """Test."""
+        ...
+
+    assert "a" in my_tool.parameters["required"]
+    assert get_prop(my_tool, "a")["type"] == "integer"
+
+
 def test_type_mapping():
     @tool
     def my_tool(a: str, b: int, c: float, d: bool, e: list[int], f: dict[str, list[float]]): ...

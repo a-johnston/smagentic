@@ -89,10 +89,12 @@ class Tool(NamedMagicModel):
         """
         description, arg_descriptions = _parse_docstring(inspect.getdoc(func))
 
+        sig = inspect.signature(func)
+
         # Build a temporary Pydantic model to generate the JSON Schema for the parameters.
         annotations = {
             name: (param.annotation if param.annotation is not inspect.Parameter.empty else str)
-            for name, param in inspect.signature(func).parameters.items()
+            for name, param in sig.parameters.items()
         }
         func_name = name or getattr(func, "__name__", "")
         if not func_name:
@@ -100,19 +102,20 @@ class Tool(NamedMagicModel):
         temp_model = type(func_name, (BaseModel,), {"__annotations__": annotations})
         schema: dict[str, Any] = temp_model.model_json_schema()
 
-        # Inject parameter descriptions; collapse Optional[X] (anyOf [X, null]) → X.
-        required: list[str] = schema.get("required", [])
+        # Determine required params from actual function signature (has no default = required).
+        required: list[str] = [
+            p.name for p in sig.parameters.values() if p.default is inspect.Parameter.empty
+        ]
+
+        # Inject parameter descriptions; collapse anyOf [X, null] → X for cleaner schema.
         for param_name, prop in schema.get("properties", {}).items():
             if "anyOf" in prop:
                 types = {t.get("type", "string") for t in prop["anyOf"]}
-                if "null" in types:
-                    required = [r for r in required if r != param_name]
-                    types.discard("null")
+                types.discard("null")
                 prop = {"type": next(iter(types))}
             prop["description"] = arg_descriptions.get(param_name, "")
             schema["properties"][param_name] = prop
-        if "required" in schema:
-            schema["required"] = required
+        schema["required"] = required
 
         return cls(
             name=func_name,
