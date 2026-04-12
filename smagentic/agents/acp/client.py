@@ -29,26 +29,26 @@ from smagentic.agents.acp.unified_tool_call import UnifiedToolCall
 from smagentic.permissions import (
     PathRule,
     Permission,
+    PermissionKind,
+    PermissionKindRule,
     PermissionRequest,
-    ToolKind,
-    ToolKindRule,
 )
 
 log = logging.getLogger(__name__)
 
 
-def _map_tool_kind(acp_kind: str | None) -> ToolKind:
+def _map_tool_kind(acp_kind: str | None) -> PermissionKind:
     if acp_kind is None:
-        return ToolKind.Other
+        return PermissionKind.Other
     try:
-        return ToolKind(str(acp_kind))
+        return PermissionKind(str(acp_kind))
     except ValueError:
-        return ToolKind.Other
+        return PermissionKind.Other
 
 
 def permission_from_tool_call(tool_call: UnifiedToolCall) -> Permission:
     permission = Permission()
-    permission.rules.append(ToolKindRule(kind=_map_tool_kind(tool_call.kind)))
+    permission.rules.append(PermissionKindRule(kind=_map_tool_kind(tool_call.kind)))
     for location in tool_call.locations or []:
         permission.rules.append(PathRule(path=location.path))
     # TODO: Implement terminal support to flesh out command/execute permissions.

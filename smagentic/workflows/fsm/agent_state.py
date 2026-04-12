@@ -21,9 +21,9 @@ from smagentic.permissions import (
     LabeledPermission,
     PathRule,
     Permission,
+    PermissionKind,
+    PermissionKindRule,
     Permissions,
-    ToolKind,
-    ToolKindRule,
 )
 from smagentic.task import PendingTaskStep, Task, TaskStep
 from smagentic.tool import Tool, tool
@@ -115,11 +115,12 @@ def _get_default_task_permissions(file_access: FileAccess) -> Iterable[LabeledPe
     if not task_context:
         return
     scratch = str(task_context.get_scratch_dir() / "**")
-    kinds = ([ToolKind.Read, ToolKind.Search] * (file_access != FileAccess.NONE)) + (
-        [ToolKind.Edit, ToolKind.Delete, ToolKind.Move] * (file_access == FileAccess.READ_WRITE)
+    kinds = ([PermissionKind.Read, PermissionKind.Search] * (file_access != FileAccess.NONE)) + (
+        [PermissionKind.Edit, PermissionKind.Delete, PermissionKind.Move]
+        * (file_access == FileAccess.READ_WRITE)
     )
     for kind in kinds:
-        permission = Permission.from_rules(ToolKindRule(kind=kind), PathRule(path=scratch))
+        permission = Permission.from_rules(PermissionKindRule(kind=kind), PathRule(path=scratch))
         yield LabeledPermission(permission=permission, allowed=True)
 
 

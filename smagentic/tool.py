@@ -1,7 +1,8 @@
-import inspect
+import asyncio
 import re
 from collections.abc import Callable
-from typing import Annotated, Any, overload
+from inspect import Parameter, getdoc, iscoroutinefunction, signature
+from typing import Annotated, Any, cast, overload
 
 from pydantic import (
     BaseModel,
@@ -10,7 +11,7 @@ from pydantic import (
 )
 
 from smagentic.magic import NamedMagicModel
-from smagentic.permissions import Permission, ToolKind
+from smagentic.permissions import Permission, PermissionRequest, Rule, request_permission
 from smagentic.util import get_fqn, import_from_module
 
 
@@ -54,18 +55,42 @@ def _parse_docstring(doc: str | None) -> tuple[str, dict[str, str]]:
 type ToolFn = Callable[..., Any]
 
 
+class ToolPermissionException(Exception):
+    """The requested permissions were denied."""
+
+    def __init__(self, *permissions: PermissionRequest):
+        self.permissions = permissions
+
+
 class Tool(NamedMagicModel):
     description: str
     parameters: dict[str, Any]  # JSON Schema object
-    kind: ToolKind = Field(default=ToolKind.Other)
     handler: Annotated[str | ToolFn, PlainSerializer(get_fqn)]
     return_to_workflow: bool = Field(default=False)
-    permissions: list[Permission] = Field(default_factory=list)
+    permissions: list[PermissionRequest] = Field(default_factory=list)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.get_callable()(*args, **kwargs)
 
-    def get_formatted_permissions(self, **kwargs: Any) -> list[Permission]:
+    async def check_permissions_and_call(
+        self, *args: Any, threaded_sync_calls: bool = False, **kwargs: Any
+    ) -> Any:
+        if rejected := await self.check_permissions(**kwargs):
+            raise ToolPermissionException(*rejected)
+        handler = self.get_callable()
+        if iscoroutinefunction(handler):
+            return await handler(*args, **kwargs)
+        elif threaded_sync_calls:
+            return await asyncio.to_thread(handler, *args, **kwargs)
+        return handler(*args, **kwargs)
+
+    async def check_permissions(self, **kwargs: Any) -> list[PermissionRequest]:
+        """Checks any permissions tagged onto the tool and returns a list of rejected permissions."""
+        permissions = self.get_formatted_permissions(**kwargs)
+        results = await asyncio.gather(*map(request_permission, permissions))
+        return [p for p, r in zip(permissions, results, strict=True) if not r]
+
+    def get_formatted_permissions(self, **kwargs: Any) -> list[PermissionRequest]:
         return [p.format(**kwargs) for p in self.permissions]
 
     def get_callable(self) -> ToolFn:
@@ -87,14 +112,14 @@ class Tool(NamedMagicModel):
             name: Optional name to use instead of any name inferred from func
             return_to_workflow: Flag to exit to the current workflow execution instead of continuing the agent loop
         """
-        description, arg_descriptions = _parse_docstring(inspect.getdoc(func))
+        description, arg_descriptions = _parse_docstring(getdoc(func))
 
-        sig = inspect.signature(func)
+        params = signature(func).parameters
 
         # Build a temporary Pydantic model to generate the JSON Schema for the parameters.
         annotations = {
-            name: (param.annotation if param.annotation is not inspect.Parameter.empty else str)
-            for name, param in sig.parameters.items()
+            name: (param.annotation if param.annotation is not Parameter.empty else str)
+            for name, param in params.items()
         }
         func_name = name or getattr(func, "__name__", "")
         if not func_name:
@@ -103,9 +128,7 @@ class Tool(NamedMagicModel):
         schema: dict[str, Any] = temp_model.model_json_schema()
 
         # Determine required params from actual function signature (has no default = required).
-        required: list[str] = [
-            p.name for p in sig.parameters.values() if p.default is inspect.Parameter.empty
-        ]
+        required: list[str] = [p.name for p in params.values() if p.default is Parameter.empty]
 
         # Inject parameter descriptions; collapse anyOf [X, null] → X for cleaner schema.
         for param_name, prop in schema.get("properties", {}).items():
@@ -148,16 +171,16 @@ def tool(
     return wrapper
 
 
-def with_permission[T: Tool | ToolFn](permission: Permission) -> Callable[[T], T]:
-    """Add a permission to a given tool."""
+def with_permission[T: Tool | ToolFn](title: str, *rules: Rule) -> Callable[[T], T]:
+    request = PermissionRequest(title=title, permission=Permission.from_rules(*rules))
 
     def wrapper(target: T) -> T:
         if isinstance(target, Tool):
-            target.permissions.append(permission)
+            target.permissions.append(request)
         else:
-            permission_list = getattr(target, "__permissions__", [])
-            permission_list.append(permission)
-            setattr(target, "__permissions__", permission_list)  # noqa: B010
+            permission_list = cast(list[PermissionRequest], getattr(target, "__permissions__", []))
+            permission_list.append(request)
+            target.__permissions__ = permission_list
         return target
 
     return wrapper

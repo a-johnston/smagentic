@@ -11,7 +11,7 @@ from smagentic.magic import MagicModel
 from smagentic.util import uuid_str
 
 
-class ToolKind(StrEnum):
+class PermissionKind(StrEnum):
     Read = "read"
     Edit = "edit"
     Delete = "delete"
@@ -20,6 +20,9 @@ class ToolKind(StrEnum):
     Execute = "execute"
     Fetch = "fetch"
     Other = "other"
+
+    def as_rule(self) -> PermissionKindRule:
+        return PermissionKindRule(kind=self)
 
 
 class Rule(MagicModel, abstract=True):
@@ -32,10 +35,10 @@ class Rule(MagicModel, abstract=True):
         return self
 
 
-class ToolKindRule(Rule):
+class PermissionKindRule(Rule):
     """Matches any permission that involves the same tool kind."""
 
-    kind: ToolKind
+    kind: PermissionKind
 
     def matches(self, requested: Rule) -> bool:
         req_kind = getattr(requested, "kind", None)
@@ -115,6 +118,9 @@ class PermissionRequest(BaseModel):
 
     def respond(self, allowed: bool, persist: bool) -> PermissionResponse:
         return PermissionResponse(permission=self.permission.label(allowed), persist=persist)
+
+    def format(self, **kwargs: Any) -> PermissionRequest:
+        return PermissionRequest(title=self.title, permission=self.permission.format(**kwargs))
 
 
 class LabeledPermission(MagicModel):

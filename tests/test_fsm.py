@@ -18,9 +18,9 @@ from smagentic.permissions import (
     CommandRule,
     PathRule,
     Permission,
+    PermissionKind,
+    PermissionKindRule,
     Permissions,
-    ToolKind,
-    ToolKindRule,
 )
 from smagentic.task import FinalizedTaskStep, PendingTaskStep, Task
 from smagentic.workflows.fsm import (
@@ -272,7 +272,7 @@ async def test_agent_state_merges_accumulated_permissions():
     provider = MockProvider(responses=[make_transition_response("done", "finished")])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
     permission = Permission.from_rules(
-        ToolKindRule(kind=ToolKind.Execute),
+        PermissionKindRule(kind=PermissionKind.Execute),
         CommandRule(command="ls"),
     )
     state = AgentState(
@@ -308,11 +308,11 @@ async def test_agent_state_scratch_dir_read_permissions():
     kinds = set()
     for lp in perms:
         for rule in lp.permission.rules:
-            if isinstance(rule, ToolKindRule):
+            if isinstance(rule, PermissionKindRule):
                 kinds.add(rule.kind)
-    assert ToolKind.Read in kinds
-    assert ToolKind.Search in kinds
-    assert ToolKind.Edit not in kinds
+    assert PermissionKind.Read in kinds
+    assert PermissionKind.Search in kinds
+    assert PermissionKind.Edit not in kinds
     assert all(lp.allowed for lp in perms)
     # Each permission should include a PathRule
     for lp in perms:
@@ -322,7 +322,10 @@ async def test_agent_state_scratch_dir_read_permissions():
     read_lp = next(
         lp
         for lp in perms
-        if any(isinstance(r, ToolKindRule) and r.kind == ToolKind.Read for r in lp.permission.rules)
+        if any(
+            isinstance(r, PermissionKindRule) and r.kind == PermissionKind.Read
+            for r in lp.permission.rules
+        )
     )
     scratch_path = next(r for r in read_lp.permission.rules if isinstance(r, PathRule))
     assert scratch_dir in scratch_path.path
@@ -345,11 +348,11 @@ async def test_agent_state_scratch_dir_readwrite_permissions():
     kinds = set()
     for lp in perms:
         for rule in lp.permission.rules:
-            if isinstance(rule, ToolKindRule):
+            if isinstance(rule, PermissionKindRule):
                 kinds.add(rule.kind)
-    assert ToolKind.Read in kinds
-    assert ToolKind.Edit in kinds
-    assert ToolKind.Delete in kinds
+    assert PermissionKind.Read in kinds
+    assert PermissionKind.Edit in kinds
+    assert PermissionKind.Delete in kinds
 
 
 async def test_agent_state_scratch_dir_none_no_permissions():

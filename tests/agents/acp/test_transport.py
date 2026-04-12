@@ -16,10 +16,10 @@ from smagentic.context import AppContext, TaskContext, use_app_context, use_task
 from smagentic.permissions import (
     LabeledPermission,
     Permission,
+    PermissionKind,
+    PermissionKindRule,
     PermissionResponse,
     Permissions,
-    ToolKind,
-    ToolKindRule,
 )
 from smagentic.task import PendingTaskStep, Task
 
@@ -149,15 +149,15 @@ def _make_tool_call_update(
 
 
 async def test_map_tool_kind_known():
-    assert _map_tool_kind("read") == ToolKind.Read
-    assert _map_tool_kind("execute") == ToolKind.Execute
-    assert _map_tool_kind("edit") == ToolKind.Edit
+    assert _map_tool_kind("read") == PermissionKind.Read
+    assert _map_tool_kind("execute") == PermissionKind.Execute
+    assert _map_tool_kind("edit") == PermissionKind.Edit
 
 
 async def test_map_tool_kind_unknown_maps_to_other():
-    assert _map_tool_kind("think") == ToolKind.Other
-    assert _map_tool_kind("switch_mode") == ToolKind.Other
-    assert _map_tool_kind(None) == ToolKind.Other
+    assert _map_tool_kind("think") == PermissionKind.Other
+    assert _map_tool_kind("switch_mode") == PermissionKind.Other
+    assert _map_tool_kind(None) == PermissionKind.Other
 
 
 async def test_handle_permission_no_policy_creates_pending_prompt():
@@ -178,7 +178,7 @@ async def test_handle_permission_no_policy_creates_pending_prompt():
         # A pending permission should have been registered
         assert len(app_ctx.pending_permissions) == 1
         prompt = next(iter(app_ctx.pending_permissions.values()))
-        assert any(isinstance(r, ToolKindRule) for r in prompt.request.permission.rules)
+        assert any(isinstance(r, PermissionKindRule) for r in prompt.request.permission.rules)
         assert prompt._future is not None
 
         # Resolve the permission
@@ -227,7 +227,7 @@ async def test_handle_permission_policy_allow_skips_prompt():
     task.role_permissions["agent"] = Permissions(
         permissions=[
             LabeledPermission(
-                permission=Permission.from_rules(ToolKindRule(kind=ToolKind.Read)),
+                permission=Permission.from_rules(PermissionKindRule(kind=PermissionKind.Read)),
                 allowed=True,
             )
         ]
@@ -245,7 +245,7 @@ async def test_handle_permission_policy_allow_skips_prompt():
 async def test_handle_permission_policy_deny_skips_prompt():
     """When the task's accumulated permissions deny, no prompt is created."""
     task = _make_task()
-    permission = Permission.from_rules(ToolKindRule(kind=ToolKind.Execute))
+    permission = Permission.from_rules(PermissionKindRule(kind=PermissionKind.Execute))
     task.role_permissions["agent"] = Permissions(permissions=[permission.label(allowed=False)])
 
     client = AcpClient()

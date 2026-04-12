@@ -2,9 +2,9 @@ from smagentic.permissions import (
     CommandRule,
     LabeledPermission,
     Permission,
+    PermissionKind,
+    PermissionKindRule,
     Permissions,
-    ToolKind,
-    ToolKindRule,
 )
 from smagentic.task import PendingTaskStep, Task
 
@@ -23,7 +23,7 @@ def test_task_role_permissions_persist():
     perms = Permissions(
         permissions=[
             LabeledPermission(
-                permission=Permission.from_rules(ToolKindRule(kind=ToolKind.Read)),
+                permission=Permission.from_rules(PermissionKindRule(kind=PermissionKind.Read)),
                 allowed=True,
             )
         ]
