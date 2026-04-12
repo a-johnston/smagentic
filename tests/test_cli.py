@@ -168,7 +168,7 @@ def _make_permission_prompt_json(tool_call_id: str) -> dict:
         "tool_call_id": tool_call_id,
         "request": {
             "title": "Read file",
-            "permission": {"rules": [{"type": "tool_kind", "kind": "read"}]},
+            "permission": {"rules": [{"type": "permission_kind", "kind": "read"}]},
         },
         "role": "agent",
     }

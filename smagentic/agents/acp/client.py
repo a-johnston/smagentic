@@ -1,4 +1,8 @@
+import asyncio
+import contextlib
 import logging
+import os
+from signal import Signals
 from typing import Any
 
 from acp import (
@@ -23,16 +27,28 @@ from acp.interfaces import (
     UsageUpdate,
     UserMessageChunk,
 )
-from acp.schema import AllowedOutcome, DeniedOutcome, EnvVariable, RequestPermissionResponse
+from acp.schema import (
+    AllowedOutcome,
+    DeniedOutcome,
+    EnvVariable,
+    KillTerminalResponse,
+    ReleaseTerminalResponse,
+    RequestPermissionResponse,
+    TerminalExitStatus,
+    WriteTextFileResponse,
+)
 
 from smagentic.agents.acp.unified_tool_call import UnifiedToolCall
 from smagentic.permissions import (
+    CommandRule,
     PathRule,
     Permission,
     PermissionKind,
     PermissionKindRule,
     PermissionRequest,
 )
+from smagentic.tool import ToolPermissionException
+from smagentic.util import uuid_str
 
 log = logging.getLogger(__name__)
 
@@ -51,14 +67,86 @@ def permission_from_tool_call(tool_call: UnifiedToolCall) -> Permission:
     permission.rules.append(PermissionKindRule(kind=_map_tool_kind(tool_call.kind)))
     for location in tool_call.locations or []:
         permission.rules.append(PathRule(path=location.path))
-    # TODO: Implement terminal support to flesh out command/execute permissions.
     return permission
+
+
+class _Terminal:
+    """Tracks state for a single terminal subprocess."""
+
+    def __init__(
+        self,
+        terminal_id: str,
+        process: asyncio.subprocess.Process,
+        output_byte_limit: int | None,
+    ) -> None:
+        self.terminal_id = terminal_id
+        self.process = process
+        self.output_byte_limit = output_byte_limit
+        self._output_chunks: list[bytes] = []
+        self._output_bytes = 0
+        self._truncated = False
+        self._collect_task: asyncio.Task[None] | None = None
+
+    def start_collecting(self) -> None:
+        self._collect_task = asyncio.create_task(self._collect_output())
+
+    async def _collect_output(self) -> None:
+        stdout = self.process.stdout
+        if stdout is None:
+            return
+        while True:
+            chunk = await stdout.read(8192)
+            if not chunk:
+                break
+            if (
+                self.output_byte_limit is not None
+                and self._output_bytes + len(chunk) > self.output_byte_limit
+            ):
+                remaining = self.output_byte_limit - self._output_bytes
+                if remaining > 0:
+                    self._output_chunks.append(chunk[:remaining])
+                    self._output_bytes += remaining
+                self._truncated = True
+            else:
+                self._output_chunks.append(chunk)
+                self._output_bytes += len(chunk)
+
+    def get_output(self) -> tuple[str, bool]:
+        text = b"".join(self._output_chunks).decode(errors="replace")
+        return text, self._truncated
+
+    def exit_status(self) -> TerminalExitStatus | None:
+        rc = self.process.returncode
+        if rc is None:
+            return None
+        if rc < 0:
+            try:
+                sig_name = Signals(-rc).name
+            except ValueError:
+                sig_name = str(-rc)
+            return TerminalExitStatus(exit_code=None, signal=sig_name)
+        return TerminalExitStatus(exit_code=rc)
+
+    async def cleanup(self) -> None:
+        if self._collect_task and not self._collect_task.done():
+            self._collect_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._collect_task
+        if self.process.returncode is None:
+            self.process.kill()
+            await self.process.wait()
 
 
 class AcpClient(Client):
     def __init__(self) -> None:
         self._parts: dict[str, list[str]] = {}
         self._active_tool_calls: dict[str, UnifiedToolCall] = {}
+        self._terminals: dict[str, _Terminal] = {}
+
+    async def _request(self, request: PermissionRequest) -> None:
+        """Request permission, raising ToolPermissionException if denied."""
+        if not await request.request():
+            raise ToolPermissionException(request)
 
     def reset(self, session_id: str) -> None:
         self._parts[session_id] = []
@@ -130,8 +218,19 @@ class AcpClient(Client):
 
     async def write_text_file(
         self, content: str, path: str, session_id: str, **kwargs: Any
-    ) -> None:
-        raise NotImplementedError("ACP file write is not supported")
+    ) -> WriteTextFileResponse:
+        from smagentic.toolboxes.file_access import write_text
+
+        await self._request(
+            PermissionRequest(
+                title="Write file",
+                permission=Permission.from_rules(
+                    PermissionKindRule(kind=PermissionKind.Edit), PathRule(path=path)
+                ),
+            )
+        )
+        write_text(path, content)
+        return WriteTextFileResponse()
 
     async def read_text_file(
         self,
@@ -141,7 +240,17 @@ class AcpClient(Client):
         line: int | None = None,
         **kwargs: Any,
     ) -> ReadTextFileResponse:
-        raise NotImplementedError
+        from smagentic.toolboxes.file_access import read_text
+
+        await self._request(
+            PermissionRequest(
+                title="Read file",
+                permission=Permission.from_rules(
+                    PermissionKindRule(kind=PermissionKind.Read), PathRule(path=path)
+                ),
+            )
+        )
+        return ReadTextFileResponse(content=read_text(path, line=line, limit=limit))
 
     async def create_terminal(
         self,
@@ -153,23 +262,77 @@ class AcpClient(Client):
         output_byte_limit: int | None = None,
         **kwargs: Any,
     ) -> CreateTerminalResponse:
-        raise NotImplementedError
+        full_command = " ".join([command, *(args or [])])
+        await self._request(
+            PermissionRequest(
+                title="Execute command",
+                permission=Permission.from_rules(
+                    PermissionKindRule(kind=PermissionKind.Execute),
+                    CommandRule(command=full_command),
+                ),
+            )
+        )
+
+        proc_env: dict[str, str] | None = None
+        if env is not None:
+            proc_env = {**os.environ, **{e.name: e.value for e in env}}
+
+        process = await asyncio.create_subprocess_exec(
+            command,
+            *(args or []),
+            cwd=cwd,
+            env=proc_env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+
+        terminal_id = uuid_str()
+        terminal = _Terminal(terminal_id, process, output_byte_limit)
+        terminal.start_collecting()
+        self._terminals[terminal_id] = terminal
+        return CreateTerminalResponse(terminal_id=terminal_id)
 
     async def terminal_output(
         self, session_id: str, terminal_id: str, **kwargs: Any
     ) -> TerminalOutputResponse:
-        raise NotImplementedError
+        terminal = self._terminals.get(terminal_id)
+        if terminal is None:
+            raise ValueError(f"Unknown terminal: {terminal_id}")
+        output, truncated = terminal.get_output()
+        return TerminalOutputResponse(
+            output=output,
+            truncated=truncated,
+            exit_status=terminal.exit_status(),
+        )
 
-    async def release_terminal(self, session_id: str, terminal_id: str, **kwargs: Any) -> None:
-        pass
+    async def release_terminal(
+        self, session_id: str, terminal_id: str, **kwargs: Any
+    ) -> ReleaseTerminalResponse | None:
+        terminal = self._terminals.pop(terminal_id, None)
+        if terminal:
+            await terminal.cleanup()
+        return ReleaseTerminalResponse()
 
     async def wait_for_terminal_exit(
         self, session_id: str, terminal_id: str, **kwargs: Any
     ) -> WaitForTerminalExitResponse:
-        raise NotImplementedError
+        terminal = self._terminals.get(terminal_id)
+        if terminal is None:
+            raise ValueError(f"Unknown terminal: {terminal_id}")
+        await terminal.process.wait()
+        status = terminal.exit_status()
+        return WaitForTerminalExitResponse(
+            exit_code=status.exit_code if status else None,
+            signal=status.signal if status else None,
+        )
 
-    async def kill_terminal(self, session_id: str, terminal_id: str, **kwargs: Any) -> None:
-        pass
+    async def kill_terminal(
+        self, session_id: str, terminal_id: str, **kwargs: Any
+    ) -> KillTerminalResponse | None:
+        terminal = self._terminals.get(terminal_id)
+        if terminal and terminal.process.returncode is None:
+            terminal.process.kill()
+        return KillTerminalResponse()
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         raise NotImplementedError

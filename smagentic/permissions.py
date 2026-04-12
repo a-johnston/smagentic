@@ -21,9 +21,6 @@ class PermissionKind(StrEnum):
     Fetch = "fetch"
     Other = "other"
 
-    def as_rule(self) -> PermissionKindRule:
-        return PermissionKindRule(kind=self)
-
 
 class Rule(MagicModel, abstract=True):
     @abstractmethod
@@ -36,13 +33,14 @@ class Rule(MagicModel, abstract=True):
 
 
 class PermissionKindRule(Rule):
-    """Matches any permission that involves the same tool kind."""
+    """Matches any permission that involves the same permission kind."""
 
     kind: PermissionKind
 
     def matches(self, requested: Rule) -> bool:
-        req_kind = getattr(requested, "kind", None)
-        return req_kind == self.kind
+        if not isinstance(requested, PermissionKindRule):
+            return False
+        return requested.kind == self.kind
 
 
 class PathRule(Rule):
@@ -81,28 +79,18 @@ class Permission(MagicModel):
         return type(self)(rules=[rule.format(**kwargs) for rule in self.rules])
 
     def matches(self, other: Permission) -> bool:
-        """Returns true if every rule between both permissions matches at least once."""
-        # TODO: Revisit how this works with multiple permissions. For example, if the commands
-        # "ls scratch" and "rm scratch/tmp" are allowed by two different rules, &&'ing the two
-        # together will still be rejected due to no single rule matching the entire request.
-        # Allowing multiple rules to match also means the response for those rules can be
-        # ambiguous. Maybe consume rules from the requested permission match and only return
-        # a response if no disallowed permissions matched a subset of requested rules while all
-        # requested rules matched some allowed permission rule? This sounds better but is also
-        # a bit tricky ie an allowed permission should still be able to match against "used up"
-        # requested rules, although re-matching those rules won't move the needle towards the
-        # entire thing matching.
-        all_rules = [*self.rules, *other.rules]
-        for other_rule in other.rules:
-            for rule in self.rules:
-                if rule.matches(other_rule):
-                    for to_remove in (rule, other_rule):
-                        if to_remove in all_rules:
-                            all_rules.remove(to_remove)
-        return len(all_rules) == 0
+        """Returns true if the rules of this permission match the rules of the given permission by
+        index. If two permissions have different numbers of rules, they never match.
+        """
+        if len(self.rules) != len(other.rules):
+            return False
+        return all(a.matches(b) for a, b in zip(self.rules, other.rules, strict=True))
 
     def label(self, allowed: bool) -> LabeledPermission:
         return LabeledPermission(permission=self, allowed=allowed)
+
+    def request(self, title: str) -> PermissionRequest:
+        return PermissionRequest(title=title, permission=self)
 
     @classmethod
     def from_rules(cls, *rules: Rule) -> Self:
@@ -111,7 +99,7 @@ class Permission(MagicModel):
 
 class PermissionRequest(BaseModel):
     title: str
-    permission: Permission
+    permission: Permission = Field(default_factory=Permission)
 
     async def request(self) -> bool:
         return await request_permission(self)
@@ -121,6 +109,18 @@ class PermissionRequest(BaseModel):
 
     def format(self, **kwargs: Any) -> PermissionRequest:
         return PermissionRequest(title=self.title, permission=self.permission.format(**kwargs))
+
+    def kind(self, kind: PermissionKind) -> Self:
+        self.permission.rules.append(PermissionKindRule(kind=kind))
+        return self
+
+    def path(self, path: str) -> Self:
+        self.permission.rules.append(PathRule(path=path))
+        return self
+
+    def command(self, command: str) -> Self:
+        self.permission.rules.append(CommandRule(command=command))
+        return self
 
 
 class LabeledPermission(MagicModel):

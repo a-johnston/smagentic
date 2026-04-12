@@ -1,23 +1,41 @@
 from pathlib import Path
 
-from smagentic.permissions import PathRule, PermissionKind
+from smagentic.permissions import PermissionKind
 from smagentic.tool import tool, with_permission
 from smagentic.toolboxes.toolbox import CommonToolbox
 
 
+def read_text(path: str, line: int | None = None, limit: int | None = None) -> str:
+    """Read text from a file, optionally slicing by line number and count."""
+    text = Path(path).read_text()
+    if line or limit is not None:
+        lines = text.splitlines(keepends=True)
+        start = max(0, (line or 1) - 1)
+        end = (start + limit) if limit is not None else len(lines)
+        text = "".join(lines[start:end])
+    return text
+
+
+def write_text(path: str, content: str) -> None:
+    """Write text to a file, creating parent directories as needed."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content)
+
+
 @tool
-@with_permission("Read file", PermissionKind.Read.as_rule(), PathRule(path="{path}"))
+@with_permission("Read file").kind(PermissionKind.Read).path("{path}")
 def read_file_text(path: str) -> str:
     """Read the text contents of a file.
 
     Args:
         path: Path to the file to read.
     """
-    return Path(path).read_text()
+    return read_text(path)
 
 
 @tool
-@with_permission("Write file", PermissionKind.Edit.as_rule(), PathRule(path="{path}"))
+@with_permission("Write file").kind(PermissionKind.Edit).path("{path}")
 def write_file_text(path: str, content: str) -> str:
     """Write text content to a file, creating it if it doesn't exist.
 
@@ -25,14 +43,12 @@ def write_file_text(path: str, content: str) -> str:
         path: Path to the file to write.
         content: Text content to write.
     """
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content)
+    write_text(path, content)
     return f"Wrote {len(content)} chars to {path}"
 
 
 @tool
-@with_permission("Delete file", PermissionKind.Delete.as_rule(), PathRule(path="{path}"))
+@with_permission("Delete file").kind(PermissionKind.Delete).path("{path}")
 def delete_file(path: str) -> str:
     """Delete a file.
 
@@ -44,20 +60,20 @@ def delete_file(path: str) -> str:
 
 
 @tool
-@with_permission("Move file", PermissionKind.Move.as_rule(), PathRule(path="{source}"))
-def move_file(source: str, destination: str) -> str:
+@with_permission("Move file").kind(PermissionKind.Move).path("{source}").path("{dest}")
+def move_file(source: str, dest: str) -> str:
     """Move or rename a file.
 
     Args:
         source: Current path of the file.
-        destination: New path for the file.
+        dest: New path for the file.
     """
-    Path(source).rename(destination)
-    return f"Moved {source} -> {destination}"
+    Path(source).rename(dest)
+    return f"Moved {source} -> {dest}"
 
 
 @tool
-@with_permission("List directory", PermissionKind.Read.as_rule(), PathRule(path="{path}"))
+@with_permission("List directory").kind(PermissionKind.Read).path("{path}")
 def list_directory(path: str) -> list[str]:
     """List the contents of a directory.
 
@@ -68,7 +84,7 @@ def list_directory(path: str) -> list[str]:
 
 
 @tool
-@with_permission("Create directory", PermissionKind.Edit.as_rule(), PathRule(path="{path}"))
+@with_permission("Create directory").kind(PermissionKind.Edit).path("{path}")
 def make_directory(path: str) -> str:
     """Create a directory, including any missing parent directories.
 
@@ -80,7 +96,7 @@ def make_directory(path: str) -> str:
 
 
 @tool
-@with_permission("Search files", PermissionKind.Search.as_rule(), PathRule(path="{path}"))
+@with_permission("Search files").kind(PermissionKind.Search).path("{path}")
 def glob_files(path: str, pattern: str) -> list[str]:
     """Find files matching a glob pattern within a directory.
 
@@ -92,7 +108,7 @@ def glob_files(path: str, pattern: str) -> list[str]:
 
 
 @tool
-@with_permission("Check path", PermissionKind.Read.as_rule(), PathRule(path="{path}"))
+@with_permission("Check path").kind(PermissionKind.Read).path("{path}")
 def file_info(path: str) -> dict[str, str | int | bool]:
     """Get information about a file or directory.
 

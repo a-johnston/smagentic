@@ -2,7 +2,7 @@ import asyncio
 import re
 from collections.abc import Callable
 from inspect import Parameter, getdoc, iscoroutinefunction, signature
-from typing import Annotated, Any, cast, overload
+from typing import Annotated, Any, Self, cast, overload
 
 from pydantic import (
     BaseModel,
@@ -11,7 +11,13 @@ from pydantic import (
 )
 
 from smagentic.magic import NamedMagicModel
-from smagentic.permissions import Permission, PermissionRequest, Rule, request_permission
+from smagentic.permissions import (
+    Permission,
+    PermissionKind,
+    PermissionRequest,
+    Rule,
+    request_permission,
+)
 from smagentic.util import get_fqn, import_from_module
 
 
@@ -171,16 +177,29 @@ def tool(
     return wrapper
 
 
-def with_permission[T: Tool | ToolFn](title: str, *rules: Rule) -> Callable[[T], T]:
-    request = PermissionRequest(title=title, permission=Permission.from_rules(*rules))
+class with_permission[T: Tool | ToolFn]:
+    """Decorator/builder for attaching permission requests to tools."""
 
-    def wrapper(target: T) -> T:
+    def __init__(self, title: str, *rules: Rule):
+        self._request = PermissionRequest(title=title, permission=Permission.from_rules(*rules))
+
+    def kind(self, kind: PermissionKind) -> Self:
+        self._request.kind(kind)
+        return self
+
+    def path(self, path: str) -> Self:
+        self._request.path(path)
+        return self
+
+    def command(self, command: str) -> Self:
+        self._request.command(command)
+        return self
+
+    def __call__(self, target: T) -> T:
         if isinstance(target, Tool):
-            target.permissions.append(request)
+            target.permissions.append(self._request)
         else:
             permission_list = cast(list[PermissionRequest], getattr(target, "__permissions__", []))
-            permission_list.append(request)
+            permission_list.append(self._request)
             target.__permissions__ = permission_list
         return target
-
-    return wrapper
