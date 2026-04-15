@@ -97,8 +97,12 @@ def _make_find_definition(toolbox: LspToolbox) -> Tool:
             column: 1-based column number.
         """
         rel = _relative_path(toolbox, file)
-        with toolbox._server.open_file(rel):
-            locations = await toolbox._server.request_definition(rel, line - 1, column - 1)
+        try:
+            with toolbox._server.open_file(rel):
+                locations = await toolbox._server.request_definition(rel, line - 1, column - 1)
+        except Exception as exc:
+            log.debug("find_definition failed: %s", exc)
+            return "No definition found."
         if not locations:
             return "No definition found."
         return "\n".join(_format_location(loc) for loc in locations)
