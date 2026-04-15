@@ -5,6 +5,7 @@ from smagentic.agents.acp.acp_agent import AcpAgent
 from smagentic.config import Config
 from smagentic.mcp import McpToolbox, StdioMcpTransport
 from smagentic.providers import AnthropicProvider, OllamaProvider, Provider
+from smagentic.toolboxes.lsp import LspToolbox
 from smagentic.workflows import StateMachineWorkflow
 from smagentic.workflows.fsm import AgentState, TerminalState, UserState
 
@@ -69,6 +70,32 @@ def test_acp_implement_review():
     assert set(workflow.states) == {"implement", "review", "done"}
     assert isinstance(workflow.states["implement"], AgentState)
     assert isinstance(workflow.states["review"], AgentState)
+    assert isinstance(workflow.states["done"], TerminalState)
+
+
+def test_lsp_toolbox():
+    config = Config.load(Path(__file__).parent.parent / "examples/lsp_toolbox.yaml")
+
+    # Toolbox
+    assert "code-nav" in config.toolboxes
+    tb = config.toolboxes["code-nav"]
+    assert isinstance(tb, LspToolbox)
+    assert tb.language == "python"
+    assert tb.repository_root == "."
+    assert tb.default_open is True
+
+    # Agent references toolbox
+    assert "developer" in config.agents
+    agent = config.agents["developer"]
+    assert isinstance(agent, CommonAgent)
+    assert len(agent.toolboxes) == 1
+
+    # Workflow
+    assert "lsp_demo" in config.workflows
+    workflow = config.workflows["lsp_demo"]
+    assert isinstance(workflow, StateMachineWorkflow)
+    assert set(workflow.states) == {"develop", "done"}
+    assert isinstance(workflow.states["develop"], AgentState)
     assert isinstance(workflow.states["done"], TerminalState)
 
 
