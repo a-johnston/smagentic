@@ -229,7 +229,7 @@ async def test_agent_state_sets_task_context():
         captured_ctx = get_task_context()
         return await original_call(self, messages, *extra_tools, session=session)
 
-    CommonAgent.call = capturing_call  # type: ignore[assignment]
+    CommonAgent.call = capturing_call  # ty:ignore[invalid-assignment]
     try:
         agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
         state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
@@ -255,7 +255,7 @@ async def test_agent_state_task_context_uses_explicit_role():
         captured_ctx = get_task_context()
         return await original_call(self, messages, *extra_tools, session=session)
 
-    CommonAgent.call = capturing_call  # type: ignore[assignment]
+    CommonAgent.call = capturing_call  # ty:ignore[invalid-assignment]
     try:
         agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
         state = AgentState(agent=agent, state_prompt="do work", transitions=["done"], role="worker")
@@ -386,7 +386,7 @@ async def test_agent_state_injects_scratch_dir_tool():
         captured_tools.extend(t.name for t in extra_tools)
         return await original_call(self, messages, *extra_tools, session=session)
 
-    CommonAgent.call = capturing_call  # type: ignore[assignment]
+    CommonAgent.call = capturing_call  # ty:ignore[invalid-assignment]
     try:
         agent = CommonAgent(name="agent", provider=provider, system_prompt="test")
         state = AgentState(
@@ -411,7 +411,7 @@ async def test_agent_state_no_scratch_dir_tool_when_no_file_access():
         captured_tools.extend(t.name for t in extra_tools)
         return await original_call(self, messages, *extra_tools, session=session)
 
-    CommonAgent.call = capturing_call  # type: ignore[assignment]
+    CommonAgent.call = capturing_call  # ty:ignore[invalid-assignment]
     try:
         agent = CommonAgent(name="agent", provider=provider, system_prompt="test")
         state = AgentState(

@@ -107,7 +107,7 @@ class ToolServer:
                 notification_options = NotificationOptions(tools_changed=True)
             return _orig_create_init(notification_options=notification_options, **kwargs)
 
-        server.create_initialization_options = _create_init_with_tools_changed  # type: ignore[assignment]
+        server.create_initialization_options = _create_init_with_tools_changed  # ty:ignore[invalid-assignment]
 
         @server.list_tools()
         async def list_tools() -> list[mcp.types.Tool]:
@@ -180,7 +180,7 @@ class ToolServer:
                             break
                     self._started.set()
 
-                server.startup = patched_startup  # type: ignore[assignment]
+                server.startup = patched_startup  # ty:ignore[invalid-assignment]
                 await server.serve()
 
         self._serve_task = asyncio.create_task(_serve())

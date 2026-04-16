@@ -5,7 +5,7 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 from mcp.types import Tool as McpTool
 
-from smagentic.mcp import (
+from smagentic.toolboxes.mcp import (
     HttpMcpTransport,
     McpToolbox,
     StdioMcpTransport,

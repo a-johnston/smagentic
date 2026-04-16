@@ -3,9 +3,9 @@ from pathlib import Path
 from smagentic.agents import CommonAgent
 from smagentic.agents.acp.acp_agent import AcpAgent
 from smagentic.config import Config
-from smagentic.mcp import McpToolbox, StdioMcpTransport
 from smagentic.providers import AnthropicProvider, OllamaProvider, Provider
 from smagentic.toolboxes.lsp import LspToolbox
+from smagentic.toolboxes.mcp import McpToolbox, StdioMcpTransport
 from smagentic.workflows import StateMachineWorkflow
 from smagentic.workflows.fsm import AgentState, TerminalState, UserState
 

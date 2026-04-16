@@ -115,7 +115,7 @@ def make_code_tool(tools: list[Tool]) -> Tool:
         except pydantic_monty.MontyRuntimeError as exc:
             output = f"Runtime error:\n{exc}"
         else:
-            output = str(result.output) if result.output is not None else ""  # type: ignore[union-attr]
+            output = str(result.output) if result.output is not None else ""  # ty:ignore[unresolved-attribute]
 
         stdout = "".join(stdout_parts)
         if stdout and output:

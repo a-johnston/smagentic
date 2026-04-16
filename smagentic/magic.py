@@ -93,7 +93,7 @@ class MagicInstanceContext:
 
     @classmethod
     @contextmanager
-    def enter_frame(cls, info: ValidationInfo) -> Iterator[Self | None]:
+    def enter_frame(cls, info: ValidationInfo) -> Iterator[MagicInstanceContext | None]:
         if context := cls.get_context(info):
             context._push_frame()
             try:

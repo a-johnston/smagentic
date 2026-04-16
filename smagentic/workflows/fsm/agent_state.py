@@ -66,7 +66,7 @@ def make_transition_tool(available_states: list[str]) -> Tool:
                 f"Illegal to_state={to_state!r}, options are {sorted(available_states)}"
             )
         return TransitionCall(
-            to_state=to_state, message=message, context_updates=context_updates or {}
+            to_state=str(to_state), message=message, context_updates=context_updates or {}
         )
 
     transition.return_to_workflow = True

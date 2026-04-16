@@ -56,7 +56,7 @@ class OllamaProvider(Provider, key="ollama"):
         return AssistantMessage(content=content)
 
 
-def _to_ollama_message(msg: Message) -> Iterator[dict[str, Any]]:
+def _to_ollama_message(msg: Message) -> Iterator[ollama.Message]:
     import ollama
 
     if isinstance(msg, ToolMessage):

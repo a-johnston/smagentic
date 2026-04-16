@@ -6,7 +6,7 @@ from pydantic import Field
 
 from smagentic.magic import MagicModel
 from smagentic.tool import Tool
-from smagentic.toolboxes import Toolbox
+from smagentic.toolboxes.toolbox import Toolbox
 
 if TYPE_CHECKING:
     from mcp.client.session import ClientSession

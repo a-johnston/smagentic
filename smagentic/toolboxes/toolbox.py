@@ -14,6 +14,9 @@ class Toolbox(NamedMagicModel, abstract=True, default="common"):
     description: str = Field(default="")
     default_open: bool = Field(default=False)
 
+    async def close(self) -> None:
+        pass
+
     @abstractmethod
     async def get_tools(self) -> list[Tool]:
         """Return all tools for this toolbox"""

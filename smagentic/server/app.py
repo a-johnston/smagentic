@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 from smagentic.actions import NextAction
 from smagentic.config import Config
 from smagentic.context import AppContext, use_app_context
-from smagentic.mcp import McpToolbox
 from smagentic.runner import Runner
 from smagentic.server import routes
 from smagentic.store import MemoryTaskStore, SqliteTaskStore, TaskStore
@@ -30,11 +29,10 @@ async def _collect_results(runner: Runner, store: TaskStore) -> None:
 
 async def _close_toolboxes(toolboxes: dict[str, Toolbox]) -> None:
     for tb in toolboxes.values():
-        if isinstance(tb, McpToolbox):
-            try:
-                await tb.close()
-            except Exception:
-                log.exception("Error closing toolbox '%s'", tb.name)
+        try:
+            await tb.close()
+        except Exception:
+            log.exception("Error closing toolbox '%s'", tb.name)
 
 
 def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI:
