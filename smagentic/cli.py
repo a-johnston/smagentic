@@ -127,6 +127,18 @@ def handle_reply(args) -> None:
         sys.exit(1)
 
 
+def _scratch_prefix(task_id: str) -> str:
+    """Build the expanded scratch dir prefix for a task, for display abbreviation."""
+    # XXX: This is more or less a hardcoded path prefix in two places now, without a clear way of
+    # sharing a configured value. The problem is that while 1st party smagentic tools can support
+    # a special `scratch://` scheme to be agnostic to where or how their scratch is actually set
+    # up, calls through MCP are not natively scratch aware and as a result agents might prefer to
+    # always use the expanded scratch path, which is less clear/convenient for the current CLI.
+    # Maybe trade this hack for patching in the actual scratch path if we detect the scratch scheme
+    # when calling wrapped MCP tools?
+    return str(Path("~/.config/smagentic/scratch").expanduser() / task_id) + "/"
+
+
 def handle_permissions(args) -> None:
     resp = niquests.get(f"{args.url}/permissions")
     resp.raise_for_status()
@@ -135,13 +147,12 @@ def handle_permissions(args) -> None:
         console.print("[dim]No pending permissions.[/dim]")
         return
     prompts = [PermissionPrompt.model_validate(p) for p in raw]
-    table = Table("Tool Call ID", "Task ID", "Title", "Permission", "Role")
+    table = Table("Tool Call ID", "Task ID", "Permission", "Role")
     for p in prompts:
         table.add_row(
             p.tool_call_id,
             p.task_id,
-            p.request.title,
-            str(p.request.permission.model_dump()),
+            p.request.display(_scratch_prefix(p.task_id)),
             p.role,
         )
     console.print(table)

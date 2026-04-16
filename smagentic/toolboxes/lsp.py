@@ -42,24 +42,109 @@ class LspToolbox(Toolbox):
     async def get_tools(self) -> list[Tool]:
         await self.connect()
         return [
-            _make_find_definition(self),
-            _make_find_references(self),
-            _make_document_symbols(self),
-            _make_hover_info(self),
-            _make_workspace_symbols(self),
+            Tool.from_function(self.find_definition),
+            Tool.from_function(self.find_references),
+            Tool.from_function(self.document_symbols),
+            Tool.from_function(self.hover_info),
+            Tool.from_function(self.workspace_symbols),
         ]
 
+    def _relative_path(self, path: str) -> str:
+        """Resolve a path and convert it to be relative to the repository root."""
+        from pathlib import Path
 
-def _relative_path(toolbox: LspToolbox, path: str) -> str:
-    """Convert an absolute path to a path relative to the repository root."""
-    from pathlib import Path
+        from smagentic.context import resolve_path
 
-    abs_path = Path(path).resolve()
-    root = Path(toolbox.repository_root).resolve()
-    try:
-        return str(abs_path.relative_to(root))
-    except ValueError:
-        return path
+        abs_path = Path(resolve_path(path)).resolve()
+        root = Path(self.repository_root).resolve()
+        try:
+            return str(abs_path.relative_to(root))
+        except ValueError:
+            return path
+
+    async def find_definition(self, file: str, line: int, column: int) -> str:
+        """Find the definition of the symbol at the given position.
+
+        Args:
+            file: Absolute path to the file.
+            line: 1-based line number.
+            column: 1-based column number.
+        """
+        rel = self._relative_path(file)
+        try:
+            with self._server.open_file(rel):
+                locations = await self._server.request_definition(rel, line - 1, column - 1)
+        except Exception as exc:
+            log.debug("find_definition failed: %s", exc)
+            return "No definition found."
+        if not locations:
+            return "No definition found."
+        return "\n".join(_format_location(loc) for loc in locations)
+
+    async def find_references(self, file: str, line: int, column: int) -> str:
+        """Find all references to the symbol at the given position.
+
+        Args:
+            file: Absolute path to the file.
+            line: 1-based line number.
+            column: 1-based column number.
+        """
+        rel = self._relative_path(file)
+        with self._server.open_file(rel):
+            locations = await self._server.request_references(rel, line - 1, column - 1)
+        if not locations:
+            return "No references found."
+        return "\n".join(_format_location(loc) for loc in locations)
+
+    async def document_symbols(self, file: str) -> str:
+        """List all symbols (functions, classes, variables) in a file.
+
+        Args:
+            file: Absolute path to the file.
+        """
+        rel = self._relative_path(file)
+        with self._server.open_file(rel):
+            symbols, _ = await self._server.request_document_symbols(rel)
+        if not symbols:
+            return "No symbols found."
+        return "\n\n".join(_format_symbol(sym) for sym in symbols)
+
+    async def hover_info(self, file: str, line: int, column: int) -> str:
+        """Get type information and documentation for the symbol at the given position.
+
+        Args:
+            file: Absolute path to the file.
+            line: 1-based line number.
+            column: 1-based column number.
+        """
+        rel = self._relative_path(file)
+        with self._server.open_file(rel):
+            hover = await self._server.request_hover(rel, line - 1, column - 1)
+        if hover is None:
+            return "No hover information available."
+        contents = hover.get("contents", "")
+        if isinstance(contents, dict):
+            return contents.get("value", str(contents))
+        if isinstance(contents, list):
+            parts = []
+            for item in contents:
+                if isinstance(item, dict):
+                    parts.append(item.get("value", str(item)))
+                else:
+                    parts.append(str(item))
+            return "\n".join(parts)
+        return str(contents)
+
+    async def workspace_symbols(self, query: str) -> str:
+        """Search for symbols across the entire project by name.
+
+        Args:
+            query: Symbol name or partial name to search for.
+        """
+        symbols = await self._server.request_workspace_symbol(query)
+        if not symbols:
+            return "No symbols found."
+        return "\n\n".join(_format_symbol(sym) for sym in symbols)
 
 
 def _format_location(loc: dict) -> str:
@@ -85,107 +170,3 @@ def _format_symbol(sym: dict) -> str:
     if loc:
         parts.append(f"  at {_format_location(loc)}")
     return "\n".join(parts)
-
-
-def _make_find_definition(toolbox: LspToolbox) -> Tool:
-    async def find_definition(file: str, line: int, column: int) -> str:
-        """Find the definition of the symbol at the given position.
-
-        Args:
-            file: Path to the file (absolute or relative to project root).
-            line: 1-based line number.
-            column: 1-based column number.
-        """
-        rel = _relative_path(toolbox, file)
-        try:
-            with toolbox._server.open_file(rel):
-                locations = await toolbox._server.request_definition(rel, line - 1, column - 1)
-        except Exception as exc:
-            log.debug("find_definition failed: %s", exc)
-            return "No definition found."
-        if not locations:
-            return "No definition found."
-        return "\n".join(_format_location(loc) for loc in locations)
-
-    return Tool.from_function(find_definition)
-
-
-def _make_find_references(toolbox: LspToolbox) -> Tool:
-    async def find_references(file: str, line: int, column: int) -> str:
-        """Find all references to the symbol at the given position.
-
-        Args:
-            file: Path to the file (absolute or relative to project root).
-            line: 1-based line number.
-            column: 1-based column number.
-        """
-        rel = _relative_path(toolbox, file)
-        with toolbox._server.open_file(rel):
-            locations = await toolbox._server.request_references(rel, line - 1, column - 1)
-        if not locations:
-            return "No references found."
-        return "\n".join(_format_location(loc) for loc in locations)
-
-    return Tool.from_function(find_references)
-
-
-def _make_document_symbols(toolbox: LspToolbox) -> Tool:
-    async def document_symbols(file: str) -> str:
-        """List all symbols (functions, classes, variables) in a file.
-
-        Args:
-            file: Path to the file (absolute or relative to project root).
-        """
-        rel = _relative_path(toolbox, file)
-        with toolbox._server.open_file(rel):
-            symbols, _ = await toolbox._server.request_document_symbols(rel)
-        if not symbols:
-            return "No symbols found."
-        return "\n\n".join(_format_symbol(sym) for sym in symbols)
-
-    return Tool.from_function(document_symbols)
-
-
-def _make_hover_info(toolbox: LspToolbox) -> Tool:
-    async def hover_info(file: str, line: int, column: int) -> str:
-        """Get type information and documentation for the symbol at the given position.
-
-        Args:
-            file: Path to the file (absolute or relative to project root).
-            line: 1-based line number.
-            column: 1-based column number.
-        """
-        rel = _relative_path(toolbox, file)
-        with toolbox._server.open_file(rel):
-            hover = await toolbox._server.request_hover(rel, line - 1, column - 1)
-        if hover is None:
-            return "No hover information available."
-        contents = hover.get("contents", "")
-        if isinstance(contents, dict):
-            return contents.get("value", str(contents))
-        if isinstance(contents, list):
-            parts = []
-            for item in contents:
-                if isinstance(item, dict):
-                    parts.append(item.get("value", str(item)))
-                else:
-                    parts.append(str(item))
-            return "\n".join(parts)
-        return str(contents)
-
-    return Tool.from_function(hover_info)
-
-
-def _make_workspace_symbols(toolbox: LspToolbox) -> Tool:
-    async def workspace_symbols(query: str) -> str:
-        """Search for symbols across the entire project by name.
-
-        Args:
-            query: Symbol name or partial name to search for.
-        """
-        symbols = await toolbox._server.request_workspace_symbol(query)
-        if not symbols:
-            return "No symbols found."
-        return "\n\n".join(_format_symbol(sym) for sym in symbols)
-
-    return Tool.from_function(workspace_symbols)

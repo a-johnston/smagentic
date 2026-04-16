@@ -32,6 +32,49 @@ class TaskContext:
         return get_app_context().scratch_root.expanduser() / self.task.task_id
 
 
+SCRATCH_SCHEME = "scratch://"
+
+
+def resolve_path(path: str) -> str:
+    """Resolve a file path to an absolute filesystem path.
+
+    - Absolute paths are returned as-is.
+    - ``scratch://`` paths are resolved against the current task's scratch
+      directory.  Parent (``..``) components are resolved and clamped so they
+      cannot escape the scratch root.
+    - Bare relative paths are rejected.
+    """
+    if path.startswith(SCRATCH_SCHEME):
+        ctx = try_get_task_context()
+        if ctx is None:
+            raise ValueError(f"Cannot resolve '{path}': no active task context")
+        scratch = ctx.get_scratch_dir()
+        relative = path[len(SCRATCH_SCHEME) :]
+        resolved = (scratch / relative).resolve()
+        # Clamp: ensure the resolved path is still within the scratch dir
+        scratch_resolved = scratch.resolve()
+        if not resolved.is_relative_to(scratch_resolved):
+            resolved = scratch_resolved
+        return str(resolved)
+    p = Path(path)
+    if p.is_absolute():
+        return path
+    raise ValueError(f"Relative path '{path}' is not allowed: use an absolute path or scratch://")
+
+
+def display_path(path: str, scratch_prefix: str) -> str:
+    """Abbreviate an absolute path under *scratch_prefix* to ``scratch://``.
+
+    If *path* starts with *scratch_prefix*, the prefix is replaced with
+    ``scratch://``.  Otherwise *path* is returned unchanged.  This is a
+    display-only transform for CLI rendering.
+    """
+    if scratch_prefix and path.startswith(scratch_prefix):
+        suffix = path[len(scratch_prefix) :]
+        return SCRATCH_SCHEME + suffix.lstrip("/")
+    return path
+
+
 _task_context: ContextVar[TaskContext | None] = ContextVar("_smagentic_task_context", default=None)
 
 

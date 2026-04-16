@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from smagentic.context import resolve_path
 from smagentic.permissions import PermissionKind
 from smagentic.tool import tool, with_permission
 from smagentic.toolboxes.toolbox import CommonToolbox
@@ -31,7 +32,7 @@ def read_file_text(path: str) -> str:
     Args:
         path: Path to the file to read.
     """
-    return read_text(path)
+    return read_text(resolve_path(path))
 
 
 @tool
@@ -43,8 +44,9 @@ def write_file_text(path: str, content: str) -> str:
         path: Path to the file to write.
         content: Text content to write.
     """
-    write_text(path, content)
-    return f"Wrote {len(content)} chars to {path}"
+    resolved = resolve_path(path)
+    write_text(resolved, content)
+    return f"Wrote {len(content)} chars to {resolved}"
 
 
 @tool
@@ -55,8 +57,9 @@ def delete_file(path: str) -> str:
     Args:
         path: Path to the file to delete.
     """
-    Path(path).unlink()
-    return f"Deleted {path}"
+    resolved = resolve_path(path)
+    Path(resolved).unlink()
+    return f"Deleted {resolved}"
 
 
 @tool
@@ -68,8 +71,10 @@ def move_file(source: str, dest: str) -> str:
         source: Current path of the file.
         dest: New path for the file.
     """
-    Path(source).rename(dest)
-    return f"Moved {source} -> {dest}"
+    resolved_source = resolve_path(source)
+    resolved_dest = resolve_path(dest)
+    Path(resolved_source).rename(resolved_dest)
+    return f"Moved {resolved_source} -> {resolved_dest}"
 
 
 @tool
@@ -80,7 +85,7 @@ def list_directory(path: str) -> list[str]:
     Args:
         path: Path to the directory to list.
     """
-    return sorted(entry.name for entry in Path(path).iterdir())
+    return sorted(entry.name for entry in Path(resolve_path(path)).iterdir())
 
 
 @tool
@@ -91,8 +96,9 @@ def make_directory(path: str) -> str:
     Args:
         path: Path to the directory to create.
     """
-    Path(path).mkdir(parents=True, exist_ok=True)
-    return f"Created {path}"
+    resolved = resolve_path(path)
+    Path(resolved).mkdir(parents=True, exist_ok=True)
+    return f"Created {resolved}"
 
 
 @tool
@@ -104,7 +110,7 @@ def glob_files(path: str, pattern: str) -> list[str]:
         path: Root directory to search from.
         pattern: Glob pattern to match against (e.g. '**/*.py').
     """
-    return sorted(str(p) for p in Path(path).glob(pattern))
+    return sorted(str(p) for p in Path(resolve_path(path)).glob(pattern))
 
 
 @tool
@@ -115,13 +121,14 @@ def file_info(path: str) -> dict[str, str | int | bool]:
     Args:
         path: Path to check.
     """
-    p = Path(path)
+    resolved = resolve_path(path)
+    p = Path(resolved)
     if not p.exists():
-        return {"exists": False, "path": path}
+        return {"exists": False, "path": resolved}
     stat = p.stat()
     return {
         "exists": True,
-        "path": path,
+        "path": resolved,
         "is_file": p.is_file(),
         "is_dir": p.is_dir(),
         "size": stat.st_size,

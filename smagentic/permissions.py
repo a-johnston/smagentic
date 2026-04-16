@@ -31,6 +31,15 @@ class Rule(MagicModel, abstract=True):
     def format(self, **kwargs: Any) -> Self:
         return self
 
+    @abstractmethod
+    def display(self, scratch_prefix: str = "") -> str:
+        """Human-readable display string.
+
+        If *scratch_prefix* is provided, absolute paths under that prefix are
+        abbreviated to ``scratch://`` for CLI display.
+        """
+        raise NotImplementedError
+
 
 class PermissionKindRule(Rule):
     """Matches any permission that involves the same permission kind."""
@@ -42,20 +51,46 @@ class PermissionKindRule(Rule):
             return False
         return requested.kind == self.kind
 
+    def display(self, scratch_prefix: str = "") -> str:
+        return str(self.kind)
+
+
+def _is_format_string(s: str) -> bool:
+    return "{" in s and "}" in s
+
+
+def _is_valid_path_rule(path: str) -> bool:
+    from smagentic.context import SCRATCH_SCHEME
+
+    return _is_format_string(path) or Path(path).is_absolute() or path.startswith(SCRATCH_SCHEME)
+
 
 class PathRule(Rule):
-    """Matches a file path with glob rules."""
+    """Matches a file path with glob rules.
+
+    Path must be absolute, a ``scratch://`` URI, or a format template.
+    """
 
     path: str
+
+    def model_post_init(self, _context: Any) -> None:
+        if not _is_valid_path_rule(self.path):
+            raise ValueError(
+                f"PathRule path must be absolute, scratch://, or a format template, got: '{self.path}'"
+            )
 
     def matches(self, requested: Rule) -> bool:
         if not isinstance(requested, PathRule):
             return False
-        # TODO: Focus more on how this handles relative paths
         return Path(requested.path).full_match(self.path)
 
     def format(self, **kwargs: Any) -> Self:
         return self.model_copy(update=dict(path=self.path.format(**kwargs)))
+
+    def display(self, scratch_prefix: str = "") -> str:
+        from smagentic.context import display_path
+
+        return display_path(self.path, scratch_prefix) if scratch_prefix else self.path
 
 
 class CommandRule(Rule):
@@ -70,6 +105,9 @@ class CommandRule(Rule):
 
     def format(self, **kwargs: Any) -> Self:
         return self.model_copy(update=dict(command=self.command.format(**kwargs)))
+
+    def display(self, scratch_prefix: str = "") -> str:
+        return self.command
 
 
 class Permission(MagicModel):
@@ -109,6 +147,13 @@ class PermissionRequest(BaseModel):
 
     def format(self, **kwargs: Any) -> PermissionRequest:
         return PermissionRequest(title=self.title, permission=self.permission.format(**kwargs))
+
+    def display(self, scratch_prefix: str = "") -> str:
+        """Human-readable summary, e.g. ``Read file read scratch://foo.py``."""
+        parts = [self.title]
+        for rule in self.permission.rules:
+            parts.append(rule.display(scratch_prefix))
+        return " ".join(parts)
 
     def kind(self, kind: PermissionKind) -> Self:
         self.permission.rules.append(PermissionKindRule(kind=kind))

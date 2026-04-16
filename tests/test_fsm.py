@@ -317,8 +317,7 @@ async def test_agent_state_scratch_dir_read_permissions():
     # Each permission should include a PathRule
     for lp in perms:
         assert any(isinstance(r, PathRule) for r in lp.permission.rules)
-    # Read permission should match a file under the scratch dir
-    scratch_dir = str(task.task_id)
+    # Read permission should use scratch:// scheme
     read_lp = next(
         lp
         for lp in perms
@@ -328,7 +327,7 @@ async def test_agent_state_scratch_dir_read_permissions():
         )
     )
     scratch_path = next(r for r in read_lp.permission.rules if isinstance(r, PathRule))
-    assert scratch_dir in scratch_path.path
+    assert scratch_path.path == "scratch://**"
 
 
 async def test_agent_state_scratch_dir_readwrite_permissions():
@@ -375,3 +374,53 @@ async def test_agent_state_file_access_none_no_permissions():
             assert list(_get_default_task_permissions(FileAccess.NONE)) == []
         finally:
             use_task_context(None)
+
+
+async def test_agent_state_injects_scratch_dir_tool():
+    """AgentState with file_access!=NONE injects get_scratch_dir tool."""
+    captured_tools: list[str] = []
+    provider = MockProvider(responses=[make_transition_response("done", "finished")])
+    original_call = CommonAgent.call
+
+    async def capturing_call(self, messages, *extra_tools, session=None):
+        captured_tools.extend(t.name for t in extra_tools)
+        return await original_call(self, messages, *extra_tools, session=session)
+
+    CommonAgent.call = capturing_call  # type: ignore[assignment]
+    try:
+        agent = CommonAgent(name="agent", provider=provider, system_prompt="test")
+        state = AgentState(
+            agent=agent, state_prompt="work", transitions=["done"], file_access=FileAccess.READ
+        )
+        app_ctx = AppContext.create()
+        with use_app_context(app_ctx):
+            await state.execute(_make_task())
+    finally:
+        CommonAgent.call = original_call
+
+    assert "get_scratch_dir" in captured_tools
+
+
+async def test_agent_state_no_scratch_dir_tool_when_no_file_access():
+    """AgentState with file_access=NONE does not inject get_scratch_dir tool."""
+    captured_tools: list[str] = []
+    provider = MockProvider(responses=[make_transition_response("done", "finished")])
+    original_call = CommonAgent.call
+
+    async def capturing_call(self, messages, *extra_tools, session=None):
+        captured_tools.extend(t.name for t in extra_tools)
+        return await original_call(self, messages, *extra_tools, session=session)
+
+    CommonAgent.call = capturing_call  # type: ignore[assignment]
+    try:
+        agent = CommonAgent(name="agent", provider=provider, system_prompt="test")
+        state = AgentState(
+            agent=agent, state_prompt="work", transitions=["done"], file_access=FileAccess.NONE
+        )
+        app_ctx = AppContext.create()
+        with use_app_context(app_ctx):
+            await state.execute(_make_task())
+    finally:
+        CommonAgent.call = original_call
+
+    assert "get_scratch_dir" not in captured_tools

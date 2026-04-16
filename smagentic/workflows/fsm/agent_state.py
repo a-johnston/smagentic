@@ -109,12 +109,28 @@ def make_spawn_tool(
     return spawn_workflow
 
 
+def make_scratch_dir_tool(task_context: TaskContext) -> Tool:
+    """Create a tool that returns the absolute scratch directory path."""
+    scratch_dir = str(task_context.get_scratch_dir())
+
+    @tool
+    def get_scratch_dir() -> str:
+        """Get the absolute filesystem path of this task's scratch directory.
+
+        Use this path when calling external tools (e.g. MCP tools) that require
+        absolute paths. Native smagentic tools accept ``scratch://`` paths directly.
+        """
+        return scratch_dir
+
+    return get_scratch_dir
+
+
 def _get_default_task_permissions(file_access: FileAccess) -> Iterable[LabeledPermission]:
     """Generate default permissions for the current task's scratch path given the agent's file access"""
     task_context = try_get_task_context()
     if not task_context:
         return
-    scratch = str(task_context.get_scratch_dir() / "**")
+    scratch = "scratch://**"
     kinds = ([PermissionKind.Read, PermissionKind.Search] * (file_access != FileAccess.NONE)) + (
         [PermissionKind.Edit, PermissionKind.Delete, PermissionKind.Move]
         * (file_access == FileAccess.READ_WRITE)
@@ -154,13 +170,17 @@ class AgentState(State):
 
         messages: list[Message] = [UserMessage(message=task.step.previous.message)]
 
+        task_context = TaskContext(task=task, role=role)
+
         extra_tools: list[Tool] = [transition_tool]
         if try_get_app_context() is not None:
             extra_tools.append(make_spawn_tool(task))
+        if self.file_access != FileAccess.NONE:
+            extra_tools.append(make_scratch_dir_tool(task_context))
 
         hints = 0
 
-        with use_task_context(TaskContext(task=task, role=role)):
+        with use_task_context(task_context):
             while True:
                 response, exiting_calls = await self.agent.call(
                     messages,
