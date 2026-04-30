@@ -47,12 +47,12 @@ def build_workflow() -> StateMachineWorkflow:
         states={
             "implement": AgentState(
                 agent=CommonAgent(provider=implementer_provider),
-                state_prompt=IMPLEMENTER_PROMPT,
+                prompt=IMPLEMENTER_PROMPT,
                 transitions=["review", "done"],
             ),
             "review": AgentState(
                 agent=CommonAgent(provider=reviewer_provider),
-                state_prompt=REVIEWER_PROMPT,
+                prompt=REVIEWER_PROMPT,
                 transitions=["implement", "done"],
             ),
             "done": TerminalState(),

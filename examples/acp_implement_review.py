@@ -73,12 +73,12 @@ def build_workflow() -> StateMachineWorkflow:
         states={
             "implement": AgentState(
                 agent=acp_agent,
-                state_prompt=IMPLEMENTER_PROMPT,
+                prompt=IMPLEMENTER_PROMPT,
                 transitions=["review", "done"],
             ),
             "review": AgentState(
                 agent=reviewer,
-                state_prompt=REVIEWER_PROMPT,
+                prompt=REVIEWER_PROMPT,
                 transitions=["implement", "done"],
             ),
             "done": TerminalState(),

@@ -41,7 +41,7 @@ workflows:
       agent:implement:
         agent: implementer
         transitions: [review, done]
-        state_prompt: |
+        prompt: |
           Use your tools to carry out the task. When done, call transition(to_state="review")
           with a summary of what you changed. If the reviewer returns feedback, revise and
           transition(to_state="review") again.
@@ -49,7 +49,7 @@ workflows:
       agent:review:
         agent: reviewer
         transitions: [implement, done]
-        state_prompt: |
+        prompt: |
           Review the implementer's summary. If the work is complete and correct, call
           transition(to_state="done"). If changes are needed, call
           transition(to_state="implement") with specific feedback.

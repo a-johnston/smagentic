@@ -75,7 +75,7 @@ async def test_method_state_error_without_error_state_finishes(tmp_path):
 async def test_agent_state_returns_state_result_on_transition(tmp_path):
     provider = MockProvider(responses=[make_transition_response("done", "finished")])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
-    state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
+    state = AgentState(agent=agent, prompt="do work", transitions=["done"])
     result = await state.execute(_make_task())
 
     assert isinstance(result.step, PendingTaskStep)
@@ -89,7 +89,7 @@ async def test_agent_state_raises_on_hint_limit(tmp_path):
     text_response = AssistantMessage(content=[TextContent(text="thinking...")])
     provider = MockProvider(responses=[text_response] * (AgentState.MAX_HINTS + 1))
     agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
-    state = AgentState(agent=agent, transitions=["done"], state_prompt="think")
+    state = AgentState(agent=agent, transitions=["done"], prompt="think")
     with pytest.raises(RuntimeError, match="AgentState did not exit correctly"):
         await state.execute(_make_task())
 
@@ -100,7 +100,7 @@ def _make_smw_simple(provider) -> StateMachineWorkflow:
         name="test",
         initial_state="work",
         states={
-            "work": AgentState(agent=agent, state_prompt="do work", transitions=["done"]),
+            "work": AgentState(agent=agent, prompt="do work", transitions=["done"]),
             "done": TerminalState(),
         },
     )
@@ -133,7 +133,7 @@ async def test_smw_next_routes_agent_to_terminal():
 async def test_smw_next_routes_to_pending_action_on_user_state():
     provider = MockProvider(responses=[make_transition_response("clarify", "Need clarification")])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
-    agent_state = AgentState(agent=agent, state_prompt="do work", transitions=["clarify", "done"])
+    agent_state = AgentState(agent=agent, prompt="do work", transitions=["clarify", "done"])
     workflow = StateMachineWorkflow(
         name="test",
         initial_state="work",
@@ -211,7 +211,7 @@ def test_smw_validates_transition_targets():
             initial_state="work",
             states={
                 "work": AgentState(
-                    agent=agent, state_prompt="do work", transitions=["nonexistent"]
+                    agent=agent, prompt="do work", transitions=["nonexistent"]
                 ),
             },
         )
@@ -232,7 +232,7 @@ async def test_agent_state_sets_task_context():
     CommonAgent.call = capturing_call  # ty:ignore[invalid-assignment]
     try:
         agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
-        state = AgentState(agent=agent, state_prompt="do work", transitions=["done"])
+        state = AgentState(agent=agent, prompt="do work", transitions=["done"])
         task = _make_task()
         await state.execute(task)
     finally:
@@ -258,7 +258,7 @@ async def test_agent_state_task_context_uses_explicit_role():
     CommonAgent.call = capturing_call  # ty:ignore[invalid-assignment]
     try:
         agent = CommonAgent(name="agent", provider=provider, system_prompt="be good")
-        state = AgentState(agent=agent, state_prompt="do work", transitions=["done"], role="worker")
+        state = AgentState(agent=agent, prompt="do work", transitions=["done"], role="worker")
         await state.execute(_make_task())
     finally:
         CommonAgent.call = original_call
@@ -277,7 +277,7 @@ async def test_agent_state_merges_accumulated_permissions():
     )
     state = AgentState(
         agent=agent,
-        state_prompt="do work",
+        prompt="do work",
         transitions=["done"],
         permissions=Permissions(permissions=[permission.label(allowed=False)]),
     )
@@ -390,7 +390,7 @@ async def test_agent_state_injects_scratch_dir_tool():
     try:
         agent = CommonAgent(name="agent", provider=provider, system_prompt="test")
         state = AgentState(
-            agent=agent, state_prompt="work", transitions=["done"], file_access=FileAccess.READ
+            agent=agent, prompt="work", transitions=["done"], file_access=FileAccess.READ
         )
         app_ctx = AppContext.create()
         with use_app_context(app_ctx):
@@ -415,7 +415,7 @@ async def test_agent_state_no_scratch_dir_tool_when_no_file_access():
     try:
         agent = CommonAgent(name="agent", provider=provider, system_prompt="test")
         state = AgentState(
-            agent=agent, state_prompt="work", transitions=["done"], file_access=FileAccess.NONE
+            agent=agent, prompt="work", transitions=["done"], file_access=FileAccess.NONE
         )
         app_ctx = AppContext.create()
         with use_app_context(app_ctx):

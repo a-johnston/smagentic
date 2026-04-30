@@ -6,7 +6,7 @@ requires-python = ">=3.14"
 dependencies = [
     "aiosqlite>=0.20.0",
     "niquests>=3.0.0",
-    "pydantic-magic",
+    "pydantic-magic>=0.1.0",
     "pydantic>=2.0.0",
     "pydantic-monty>=0.0.11",
     "pyyaml>=6.0",
@@ -27,9 +27,6 @@ all = ["smagentic[anthropic,ollama,mcp,acp,lsp,server]"]
 
 [tool.uv]
 package = true
-
-[tool.uv.sources]
-pydantic-magic = { path = "../pydantic_magic" }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

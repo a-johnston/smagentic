@@ -29,7 +29,7 @@ def _make_simple_workflow() -> StateMachineWorkflow:
         name="child",
         initial_state="work",
         states={
-            "work": AgentState(agent=agent, transitions=["done"], state_prompt=""),
+            "work": AgentState(agent=agent, transitions=["done"], prompt=""),
             "done": TerminalState(),
         },
     )
@@ -147,7 +147,7 @@ async def test_agent_state_injects_spawn_tool_when_app_context_set():
         ]
     )
     agent = CommonAgent(name="agent", provider=provider, system_prompt="")
-    state = AgentState(agent=agent, transitions=["done"], state_prompt="dispatch work")
+    state = AgentState(agent=agent, transitions=["done"], prompt="dispatch work")
 
     child_workflow = _make_simple_workflow()
     task = _make_task()
@@ -165,7 +165,7 @@ async def test_agent_state_without_app_context_no_spawn_tool():
     """When no AppContext is set, spawn_workflow should not be available."""
     provider = MockProvider(responses=[make_transition_response("done", "done")])
     agent = CommonAgent(name="agent", provider=provider, system_prompt="")
-    state = AgentState(agent=agent, transitions=["done"], state_prompt="work")
+    state = AgentState(agent=agent, transitions=["done"], prompt="work")
 
     task = _make_task()
     await state.execute(task)
@@ -182,7 +182,7 @@ async def test_runner_spawn_and_collect():
         name="child",
         initial_state="work",
         states={
-            "work": AgentState(agent=child_agent, transitions=["done"], state_prompt=""),
+            "work": AgentState(agent=child_agent, transitions=["done"], prompt=""),
             "done": TerminalState(),
         },
     )
@@ -210,10 +210,10 @@ async def test_runner_spawn_and_collect():
         initial_state="dispatch",
         states={
             "dispatch": AgentState(
-                agent=dispatch_agent, transitions=["review"], state_prompt="spawn work"
+                agent=dispatch_agent, transitions=["review"], prompt="spawn work"
             ),
             "review": AgentState(
-                agent=review_agent, transitions=["done"], state_prompt="review results"
+                agent=review_agent, transitions=["done"], prompt="review results"
             ),
             "done": TerminalState(),
         },
@@ -236,7 +236,7 @@ async def test_runner_blocked_task_requeued_on_child_completion():
         name="child",
         initial_state="work",
         states={
-            "work": AgentState(agent=child_agent, transitions=["done"], state_prompt=""),
+            "work": AgentState(agent=child_agent, transitions=["done"], prompt=""),
             "done": TerminalState(),
         },
     )
@@ -252,7 +252,7 @@ async def test_runner_blocked_task_requeued_on_child_completion():
         name="parent",
         initial_state="dispatch",
         states={
-            "dispatch": AgentState(agent=dispatch_agent, transitions=["done"], state_prompt=""),
+            "dispatch": AgentState(agent=dispatch_agent, transitions=["done"], prompt=""),
             "done": TerminalState(),
         },
     )

@@ -26,7 +26,7 @@ workflows:
       agent:develop:
         agent: developer
         transitions: [done]
-        state_prompt: |
+        prompt: |
           Use the LSP tools to explore the codebase and carry out the task.
           When done, call transition(to_state="done") with a summary.
 

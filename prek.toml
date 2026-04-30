@@ -1,0 +1,23 @@
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "ruff-check"
+name = "ruff check"
+entry = "ruff check . --fix"
+types = ["python"]
+language = "system"
+
+[[repos.hooks]]
+id = "ruff-format"
+name = "ruff format"
+entry = "ruff format ."
+types = ["python"]
+language = "system"
+
+[[repos.hooks]]
+id = "ty"
+name = "ty check"
+entry = "ty check ."
+types = ["python"]
+language = "system"

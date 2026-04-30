@@ -1,7 +1,7 @@
 import inspect
 import logging
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, cast
 
 import pydantic_monty
 
@@ -75,12 +75,12 @@ def make_code_tool(tools: list[Tool]) -> Tool:
                     return_value = await handler(*snapshot.args, **snapshot.kwargs)
                 else:
                     return_value = handler(*snapshot.args, **snapshot.kwargs)
-                return snapshot.resume(return_value=return_value)
+                return snapshot.resume({"return_value": return_value})
             except BaseException as exc:
-                return snapshot.resume(exception=exc)
+                return snapshot.resume({"exception": cast(Exception, exc)})
         else:
             err = NameError(f"Unknown tool: {snapshot.function_name!r}")
-            return snapshot.resume(exception=err)
+            return snapshot.resume({"exception": err})
 
     @tool
     async def run_code(code: str, goal: str) -> str:

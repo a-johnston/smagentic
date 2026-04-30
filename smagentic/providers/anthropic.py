@@ -1,6 +1,7 @@
 import os
 from typing import TYPE_CHECKING, Any
 
+from anthropic import types
 from pydantic import PrivateAttr
 
 from smagentic.messages import (
@@ -50,9 +51,9 @@ class AnthropicProvider(Provider):
 
         content: list[Content] = []
         for block in response.content:
-            if block.type == "text":
+            if isinstance(block, types.TextBlock):
                 content.append(TextContent(text=block.text))
-            elif block.type == "tool_use":
+            elif isinstance(block, types.ToolUseBlock):
                 content.append(ToolCall(id=block.id, name=block.name, kwargs=dict(block.input)))
 
         return AssistantMessage(

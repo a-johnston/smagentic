@@ -145,8 +145,8 @@ class AgentState(State):
 
     MAX_HINTS: ClassVar[int] = 20
 
+    prompt: str
     agent: Agent
-    state_prompt: str
     transitions: list[str]
     permissions: Permissions = Field(default_factory=Permissions)
     role: str | None = None
@@ -168,7 +168,10 @@ class AgentState(State):
         accumulated = task.role_permissions.get(role, Permissions()).permissions
         session.permissions = Permissions(permissions=scratch_perms + base + accumulated)
 
-        messages: list[Message] = [UserMessage(message=task.step.previous.message)]
+        messages: list[Message] = []
+        if self.prompt:
+            messages.append(UserMessage(message=self.prompt))
+        messages.append(UserMessage(message=task.step.previous.message))
 
         task_context = TaskContext(task=task, role=role)
 

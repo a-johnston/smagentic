@@ -9,7 +9,7 @@ workflows:
       agent:implement:
         agent: "implementer"
         transitions: [clarify, review, done]
-        state_prompt: |
+        prompt: |
           If the task description is unclear or underspecified, call
           transition(to_state="clarify", message=<your specific question for the user>).
 
@@ -24,7 +24,7 @@ workflows:
       agent:review:
         agent: "reviewer"
         transitions: [implement, done]
-        state_prompt: |
+        prompt: |
           Evaluate the code for for correctness, edge cases, clarity, and Python best practices.
 
           If the code looks good, call transition(to_state="done", message=<approved code + brief summary>).

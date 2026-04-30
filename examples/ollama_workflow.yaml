@@ -21,7 +21,7 @@ workflows:
       agent:implement:
         transitions: [review, done]
         agent: implementer
-        state_prompt: |
+        prompt: |
           You are an expert software engineer. Implement the requested feature.
           When done, call transition(to_state="review", message=<your code>).
           If you get feedback, revise and call transition(to_state="review", ...) again.
@@ -29,7 +29,7 @@ workflows:
       agent:review:
         transitions: [implement, done]
         agent: reviewer
-        state_prompt: |
+        prompt: |
           You are a code reviewer. Review the code for correctness and quality.
           If it passes, call transition(to_state="done", message=<approved code>).
           If it needs changes, call transition(to_state="implement", message=<feedback>).

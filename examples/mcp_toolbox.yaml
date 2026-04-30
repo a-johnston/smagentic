@@ -38,7 +38,7 @@ workflows:
       agent:implement:
         agent: implementer
         transitions: [done]
-        state_prompt: |
+        prompt: |
           Use your tools to carry out the task. When done, call
           transition(to_state="done") with a summary.
 

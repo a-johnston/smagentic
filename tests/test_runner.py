@@ -16,7 +16,7 @@ async def test_single_state_to_terminal():
         name="test",
         initial_state="work",
         states={
-            "work": AgentState(agent=agent, transitions=["done"], state_prompt="do work"),
+            "work": AgentState(agent=agent, transitions=["done"], prompt="do work"),
             "done": TerminalState(prompt="done"),
         },
     )
@@ -48,10 +48,10 @@ async def test_revision_cycle():
         initial_state="implement",
         states={
             "implement": AgentState(
-                agent=impl_agent, state_prompt="implement", transitions=["review", "done"]
+                agent=impl_agent, prompt="implement", transitions=["review", "done"]
             ),
             "review": AgentState(
-                agent=review_agent, state_prompt="review", transitions=["implement", "done"]
+                agent=review_agent, prompt="review", transitions=["implement", "done"]
             ),
             "done": TerminalState(),
         },
@@ -70,7 +70,7 @@ async def test_run_returns_stop_action():
         name="test_shape",
         initial_state="work",
         states={
-            "work": AgentState(agent=agent, transitions=["done"], state_prompt=""),
+            "work": AgentState(agent=agent, transitions=["done"], prompt=""),
             "done": TerminalState(),
         },
     )
@@ -87,7 +87,7 @@ async def test_pending_action_result():
         name="test_pending",
         initial_state="work",
         states={
-            "work": AgentState(agent=agent, transitions=["ask_user"], state_prompt=""),
+            "work": AgentState(agent=agent, transitions=["ask_user"], prompt=""),
             "ask_user": UserState(prompt="What do you want?", transitions=["done"]),
             "done": TerminalState(),
         },
@@ -106,7 +106,7 @@ async def test_runner_actions_iterator():
         name="test_iter",
         initial_state="work",
         states={
-            "work": AgentState(agent=agent, transitions=["done"], state_prompt=""),
+            "work": AgentState(agent=agent, transitions=["done"], prompt=""),
             "done": TerminalState(),
         },
     )

@@ -18,42 +18,187 @@ agnostic to agents, each element of the workflow can be configured with the most
 things like picking appropriate toolsets or models for the nature of the task at hand. A cheap local model can be used
 in one place, and a more sophisticated cloud hosted model can be used in another.
 
-Currently, the native agent can be configured to use either ollama or anthropic as a provider, or an arbitrary agent
+Currently, the native agent can be configured to use either Ollama or Anthropic as a provider, or an arbitrary agent
 can be used via ACP. In the case of ACP agents, the native smagentic tools are exposed to that agent by hosting an MCP
 server for the ACP server to call against.
 
+## Installation
+
+Several options are available to manage dependencies and features:
+
+- `smagentic`: Core types and CLI only
+- `smagentic[anthropic]`: Anthropic provider
+  - Reads `ANTHROPIC_API_KEY` from the environment
+- `smagentic[ollama]`: Ollama provider
+  - Accepts a `host` field which defaults to `localhost:11434`
+- `smagentic[mcp]`: MCP toolbox support
+- `smagentic[lsp]`: LSP toolbox support
+- `smagentic[acp]`: ACP agent support
+- `smagentic[server]`: HTTP server
+- `smagentic[all]`: Everything
 
 ## Configuration and Running
 
-Smagentic is designed to be run as a long-running process, either as a local daemon or a remote server, via `smagentic host ..`
-and then interacted with through a CLI to submit new workflows runs, resolve permission and user input requests, query
-status, etc. The host process is provided with one or more config files which define the available workflows. The user
-CLI is expected to have the core smagentic library available but not necessarily the same set of workflows or extension
-modules. The host process and internal architecture currently does not have any handling for authentication or per-user
-namespacing.
+Smagentic is designed to be run as a long-running process, either as a local daemon or a remote server, via
+`smagentic host` and then interacted with through a CLI to submit new workflow runs, resolve permission and user input
+requests, query status, etc. The host process is provided with one or more config files which define the available
+workflows. The user CLI is expected to have the core smagentic library available but not necessarily the same set of
+workflows or extension modules. The host process and internal architecture currently does not have any handling for
+authentication or per-user namespacing. By default the host process uses an in-memory task store but sqlite can be
+used for persistent state by providing `--db-path`:
 
+```bash
+smagentic host config.yaml --db-path tasks.db
+```
+
+Config files can be YAML, TOML, or JSON dictionaries and can include other files with a top-level `include`:
+
+```yaml
+# workflow.yaml
+include:
+  - common.yaml
+
+workflows:
+  state_machine:code_review:
+    description: "..."
+    initial_state: implement
+
+    states:
+      agent:implement:
+        agent: my_agent
+        transitions: [review, done]
+        prompt: "..."
+
+      agent:review:
+        agent: my_agent
+        transitions: [implement, done]
+        prompt: "..."
+
+      terminal:done: {}
+```
+
+```yaml
+# common.yaml
+agents:
+  my_agent:
+    provider:
+      type: anthropic
+      model: claude-opus-4-6
+    system_prompt: "..."
+    toolboxes: [files]
+
+toolboxes:
+  files:
+    type: file_access
+    description: Read and write project files.
+    default_open: true
+```
+
+## CLI
+
+Once a host is running, the CLI is used to interact with it:
+
+```bash
+# Run a workflow with optional starting context
+smagentic run WORKFLOW MESSAGE [--context KEY=VALUE]
+
+# Show current task information
+smagentic tasks
+smagentic task TASK_ID
+
+# Show workflow information
+smagentic workflows
+smagentic workflow WORKFLOW_NAME
+
+# Unblock pending states. Interactive if either MESSAGE or --transition are omitted.
+smagentic reply TASK_ID MESSAGE --transition OPTION
+
+# List pending permission requests
+smagentic permissions
+
+# Approve/deny permission requests
+smagentic permit TOOL_CALL_ID allow
+smagentic permit TOOL_CALL_ID deny
+smagentic permit TOOL_CALL_ID allow --persist
+```
+
+All client commands accept a `--url` argument, or otherwise default to `SMAGENTIC_URL` or `localhost:8000`.
+
+## StateMachineWorkflow
+
+`StateMachineWorkflow` is the one workflow implementation currently provided. It is a concrete implementation of the
+abstract `Workflow` interface and is not a structural requirement of the framework. The built-in state types are:
+
+- `State`: Abstract base model
+  - `prompt`: Message associated with the state
+  - `file_access`: Read/write access to the workflow scratch directory, if provided
+- `AgentState`: Runs an agent loop until the agent calls `transition` with a valid state name
+  - `agent`: Which agent to use for this state
+  - `transitions`: List of possible states this state can transition to
+  - `permissions`: Permissions for tool calls
+  - `role`: Optional role name to use instead of the state name when resuming a session
+- `UserState`: Pauses the workflow execution until the user provides the next transition
+  - `transitions`: List of possible states for the user to select between
+- `MethodState`: Calls a given method and passes the returned string or exception to the next state.
+  - `fn`: Callable which accepts no arguments and returns a string
+  - `to_state`: On-success transition
+  - `error_state`: Optional on-exception transition. If an exception is raised and this is unset, the workflow terminates.
+- `TerminalState`: Ends the workflow run
 
 ## Tools and Permissions
 
-Smagentic organizes tools into "toolboxes" as a convenience to both users configuring what tools are available to which
-agents as well as for agents to choose which toolboxes are "opened" or "closed" to reduce token consumption when listing
-available tools. Tools can either be tagged with permissions they require or dynamically request those permissions mid-
-execution. Permissions are queued for async user approval. Users can optionally adjust a requested permission to create
-a broader matching rule for future permission requests. Approved/denied permissions are tracked per workflow run and per
-agent role. Currently, three toolboxes are provided: one for basic file access, one for basic LSP queries (via multilspy),
-and one for external MCP servers. Note that at the moment MCP tool calls do not interact with the native permission
-framework but this will be changed by adding a general permission request to the generated tool wrappers.
+Smagentic organizes tools into toolboxes as a convenience for both configuration and runtime token management. Agents
+can open and close individual toolboxes to keep the active tool list focused. Three toolbox types are provided:
 
+- `file_access`: Basic file read/write tools with path-scoped permissions.
+- `lsp`: Code navigation via `multilspy`. Exposes `find_definition`, `find_references`, `document_symbols`, `hover_info`,
+  and `workspace_symbols`. Requires `smagentic[lsp]`.
+- `mcp`: Connects to an external MCP server and wraps its tools as a toolbox. Supports stdio and HTTP transports:
 
-## Data Model
+```yaml
+toolboxes:
+  mcp:foobar:
+    transport:
+      type: stdio
+      command: foobar
+      args: [fizz, --buzz, /tmp]
 
-Like many other python projects, this codebase makes extensive use of pydantic. It introduces an extension to pydantic
-`MagicModel` which allows for model classes to delegate to subclasses at validation time, similar to pydantic's support
-for distriminated unions. Since type discrimination is against subclasses rather than a defined union, 3rd party code
-can freely extend most parts of the smagentic codebase without needing to hook or touch internal logic or data models
-while still retaining the benefits of polymorphic data models. A further extension to this is provided in the form of
-`NamedMagicModel` which allows for model instances to be named and referred to by name within the same model validation
-context. In practice, this allows config files used by the smagentic host to define top-level agents etc and reuse those
-agents in multiple places throughout the same config file. Named instances are scoped to their parent validation frame.
-An additional convenience is added for validating `dict[str, NamedMagicModel]` fields where the dictionary key can be
-used to optionally inject the type discriminator key and instance name.
+  mcp:example:
+    transport:
+      type: http
+      url: https://example.com/mcp
+      headers:
+        Authorization: token
+```
+
+Tools can be tagged with the permissions they require, or they can request permissions dynamically during execution.
+Permission requests are queued for async user approval via `smagentic permissions` and `smagentic permit`. Approved and
+denied decisions are tracked per workflow run and per agent role, and can be broadened into persistent matching rules
+with `--persist`.
+
+## Code-mode tool calling
+
+Instead of calling individual tools in sequence, agents can call their available tools through python code using the
+`make_code_tool` tool helper. Agent code runs in a sandboxed interpreter via `pydantic-monty` with access to the
+agent's other non-exiting tools.
+
+## ACP Agents
+
+External agents can be configured via [Agent Communication Protocol](https://agentclientprotocol.com/) can be used in
+place of the built-in agent. Currently ACP only supports stdio transport:
+
+```yaml
+agents:
+  acp:claude:
+    transport:
+      type: stdio
+      command: [node, /opt/homebrew/bin/claude-agent-acp]
+```
+
+Smagentic toolboxes are exposed to the ACP agent via an MCP server. Permission requests from the ACP agent surface
+through the same permission flow as the native agent.
+
+## TODO
+
+- Wrap MCP tool calls with general permission requests
+- Expand upon built-in toolbox capabilities
