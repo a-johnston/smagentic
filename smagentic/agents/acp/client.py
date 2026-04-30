@@ -5,13 +5,17 @@ import os
 from signal import Signals
 from typing import Any
 
-from acp import (
+from smagentic._optional import require
+
+require("acp", "acp")
+
+from acp import (  # noqa: E402
     CreateTerminalResponse,
     ReadTextFileResponse,
     TerminalOutputResponse,
     WaitForTerminalExitResponse,
 )
-from acp.interfaces import (
+from acp.interfaces import (  # noqa: E402
     AgentMessageChunk,
     AgentPlanUpdate,
     AgentThoughtChunk,
@@ -27,7 +31,7 @@ from acp.interfaces import (
     UsageUpdate,
     UserMessageChunk,
 )
-from acp.schema import (
+from acp.schema import (  # noqa: E402
     AllowedOutcome,
     DeniedOutcome,
     EnvVariable,
@@ -38,8 +42,8 @@ from acp.schema import (
     WriteTextFileResponse,
 )
 
-from smagentic.agents.acp.unified_tool_call import UnifiedToolCall
-from smagentic.permissions import (
+from smagentic.agents.acp.unified_tool_call import UnifiedToolCall  # noqa: E402
+from smagentic.permissions import (  # noqa: E402
     CommandRule,
     PathRule,
     Permission,
@@ -47,8 +51,8 @@ from smagentic.permissions import (
     PermissionKindRule,
     PermissionRequest,
 )
-from smagentic.tool import ToolPermissionException
-from smagentic.util import uuid_str
+from smagentic.tool import ToolPermissionException  # noqa: E402
+from smagentic.util import uuid_str  # noqa: E402
 
 log = logging.getLogger(__name__)
 
