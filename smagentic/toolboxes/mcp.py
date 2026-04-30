@@ -4,8 +4,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import Field
 
-from smagentic._optional import require
 from smagentic.magic import MagicModel
+from smagentic.optional import require
 from smagentic.tool import Tool
 from smagentic.toolboxes.toolbox import Toolbox
 

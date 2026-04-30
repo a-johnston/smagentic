@@ -35,7 +35,7 @@ async def _close_toolboxes(toolboxes: dict[str, Toolbox]) -> None:
 
 
 def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI:
-    from smagentic._optional import require
+    from smagentic.optional import require
 
     require("fastapi", "server")
 

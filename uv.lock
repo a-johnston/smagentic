@@ -1176,18 +1176,41 @@ name = "smagentic"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "agent-client-protocol" },
     { name = "aiosqlite" },
-    { name = "anthropic" },
-    { name = "fastapi" },
-    { name = "mcp" },
-    { name = "multilspy" },
     { name = "niquests" },
-    { name = "ollama" },
     { name = "pydantic" },
     { name = "pydantic-monty" },
     { name = "pyyaml" },
     { name = "rich" },
+]
+
+[package.optional-dependencies]
+acp = [
+    { name = "agent-client-protocol" },
+]
+all = [
+    { name = "agent-client-protocol" },
+    { name = "anthropic" },
+    { name = "fastapi" },
+    { name = "mcp" },
+    { name = "multilspy" },
+    { name = "ollama" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+anthropic = [
+    { name = "anthropic" },
+]
+lsp = [
+    { name = "multilspy" },
+]
+mcp = [
+    { name = "mcp" },
+]
+ollama = [
+    { name = "ollama" },
+]
+server = [
+    { name = "fastapi" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -1199,25 +1222,28 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
+    { name = "smagentic", extra = ["all"] },
     { name = "ty" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "agent-client-protocol", specifier = ">=0.9.0" },
+    { name = "agent-client-protocol", marker = "extra == 'acp'", specifier = ">=0.9.0" },
     { name = "aiosqlite", specifier = ">=0.20.0" },
-    { name = "anthropic", specifier = ">=0.40.0" },
-    { name = "fastapi", specifier = ">=0.115.0" },
-    { name = "mcp", specifier = ">=1.27.0" },
-    { name = "multilspy", specifier = ">=0.0.15" },
+    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.40.0" },
+    { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.115.0" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.27.0" },
+    { name = "multilspy", marker = "extra == 'lsp'", specifier = ">=0.0.15" },
     { name = "niquests", specifier = ">=3.0.0" },
-    { name = "ollama", specifier = ">=0.4.0" },
+    { name = "ollama", marker = "extra == 'ollama'", specifier = ">=0.4.0" },
     { name = "pydantic", specifier = ">=2.0.0" },
     { name = "pydantic-monty", specifier = ">=0.0.11" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=13.0.0" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.32.0" },
+    { name = "smagentic", extras = ["anthropic", "ollama", "mcp", "acp", "lsp", "server"], marker = "extra == 'all'" },
+    { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.32.0" },
 ]
+provides-extras = ["anthropic", "ollama", "mcp", "acp", "lsp", "server", "all"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1227,6 +1253,7 @@ dev = [
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", specifier = ">=0.23.0" },
     { name = "ruff", specifier = ">=0.15.5" },
+    { name = "smagentic", extras = ["all"] },
     { name = "ty", specifier = ">=0.0.21" },
 ]
 

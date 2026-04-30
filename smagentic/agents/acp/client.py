@@ -5,7 +5,7 @@ import os
 from signal import Signals
 from typing import Any
 
-from smagentic._optional import require
+from smagentic.optional import require
 
 require("acp", "acp")
 

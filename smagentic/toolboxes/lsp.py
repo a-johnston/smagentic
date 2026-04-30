@@ -1,7 +1,7 @@
 import logging
 from typing import Any
 
-from smagentic._optional import require
+from smagentic.optional import require
 from smagentic.tool import Tool
 from smagentic.toolboxes.toolbox import Toolbox
 
