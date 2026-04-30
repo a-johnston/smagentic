@@ -4,10 +4,10 @@ from abc import abstractmethod
 from typing import TYPE_CHECKING, Any
 
 from pydantic import PrivateAttr
+from pydantic_magic import MagicModel
 
 from smagentic.agents.acp.tool_server import ToolServer
 from smagentic.agents.session import Session
-from smagentic.magic import MagicModel
 
 if TYPE_CHECKING:
     from acp.client import ClientSideConnection

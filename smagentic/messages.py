@@ -1,8 +1,8 @@
 from typing import Annotated, Any
 
 from pydantic import Field, PlainSerializer
+from pydantic_magic import MagicModel
 
-from smagentic.magic import MagicModel
 from smagentic.util import to_json_str, uuid_str
 
 

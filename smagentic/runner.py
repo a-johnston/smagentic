@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from typing import Any, Self, overload
 
 from pydantic import Field, PrivateAttr
+from pydantic_magic import MagicModel
 
 from smagentic.actions import Action, AnyAction, NextAction, StopAction
 from smagentic.context import (
@@ -13,7 +14,6 @@ from smagentic.context import (
     try_get_app_context,
     use_app_context,
 )
-from smagentic.magic import MagicModel
 from smagentic.queue import MemoryStateQueue, StateQueue
 from smagentic.task import PendingTaskStep, Task
 from smagentic.workflows import Workflow

@@ -1,8 +1,9 @@
 from abc import abstractmethod
 from typing import Any, Self
 
+from pydantic_magic import MagicModel
+
 from smagentic.actions import Action, NextAction, PendingAction, StopAction
-from smagentic.magic import MagicModel
 from smagentic.task import SpawnResult
 
 

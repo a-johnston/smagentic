@@ -3,8 +3,8 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from pydantic import Field
+from pydantic_magic import MagicModel
 
-from smagentic.magic import MagicModel
 from smagentic.optional import require
 from smagentic.tool import Tool
 from smagentic.toolboxes.toolbox import Toolbox

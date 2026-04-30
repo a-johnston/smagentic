@@ -2,10 +2,10 @@ from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from pydantic_magic import MagicModel
 
 from smagentic.actions import AnyAction, NextAction, StopAction
 from smagentic.context import AppContext, get_app_context
-from smagentic.magic import MagicModel
 from smagentic.permissions import PermissionPrompt, PermissionResponse
 from smagentic.store import status_from_action
 from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep, Task

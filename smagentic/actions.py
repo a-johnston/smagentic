@@ -1,4 +1,5 @@
-from smagentic.magic import MagicModel
+from pydantic_magic import MagicModel
+
 from smagentic.task import FinalizedTaskStep, PendingTaskStep, Task, TaskStep
 
 

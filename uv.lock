@@ -872,6 +872,25 @@ wheels = [
 ]
 
 [[package]]
+name = "pydantic-magic"
+version = "0.1.0"
+source = { editable = "../pydantic_magic" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.0.0" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "ipython", specifier = ">=9.11.0" },
+    { name = "prek", specifier = ">=0.3.8" },
+    { name = "ruff", specifier = ">=0.15.5" },
+    { name = "ty", specifier = ">=0.0.21" },
+]
+
+[[package]]
 name = "pydantic-monty"
 version = "0.0.12"
 source = { registry = "https://pypi.org/simple" }
@@ -1179,6 +1198,7 @@ dependencies = [
     { name = "aiosqlite" },
     { name = "niquests" },
     { name = "pydantic" },
+    { name = "pydantic-magic" },
     { name = "pydantic-monty" },
     { name = "pyyaml" },
     { name = "rich" },
@@ -1237,6 +1257,7 @@ requires-dist = [
     { name = "niquests", specifier = ">=3.0.0" },
     { name = "ollama", marker = "extra == 'ollama'", specifier = ">=0.4.0" },
     { name = "pydantic", specifier = ">=2.0.0" },
+    { name = "pydantic-magic", editable = "../pydantic_magic" },
     { name = "pydantic-monty", specifier = ">=0.0.11" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=13.0.0" },

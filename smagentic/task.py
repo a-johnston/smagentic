@@ -2,8 +2,8 @@ from collections.abc import Callable
 from typing import Any, Literal, Self, cast
 
 from pydantic import BaseModel, Field
+from pydantic_magic import MagicModel
 
-from smagentic.magic import MagicModel
 from smagentic.permissions import LabeledPermission, Permissions
 from smagentic.util import format_exc, get_fqn, uuid_str
 

@@ -4,8 +4,8 @@ from collections.abc import Awaitable, Callable, Iterable
 from fnmatch import fnmatch
 
 from pydantic import Field
+from pydantic_magic import NamedMagicModel
 
-from smagentic.magic import NamedMagicModel
 from smagentic.tool import Tool, tool
 from smagentic.util import partition
 

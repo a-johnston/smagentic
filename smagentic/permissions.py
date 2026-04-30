@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Any, Self
 
 from pydantic import BaseModel, Field, PrivateAttr
+from pydantic_magic import MagicModel
 
-from smagentic.magic import MagicModel
 from smagentic.util import uuid_str
 
 

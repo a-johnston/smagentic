@@ -1,7 +1,3 @@
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
 [project]
 name = "smagentic"
 version = "0.1.0"
@@ -10,6 +6,7 @@ requires-python = ">=3.14"
 dependencies = [
     "aiosqlite>=0.20.0",
     "niquests>=3.0.0",
+    "pydantic-magic",
     "pydantic>=2.0.0",
     "pydantic-monty>=0.0.11",
     "pyyaml>=6.0",
@@ -28,8 +25,11 @@ lsp = ["multilspy>=0.0.15"]
 server = ["fastapi>=0.115.0", "uvicorn[standard]>=0.32.0"]
 all = ["smagentic[anthropic,ollama,mcp,acp,lsp,server]"]
 
-[tool.hatch.build.targets.wheel]
-packages = ["smagentic"]
+[tool.uv]
+package = true
+
+[tool.uv.sources]
+pydantic-magic = { path = "../pydantic_magic" }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

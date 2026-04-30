@@ -1,7 +1,8 @@
 import asyncio
 from abc import abstractmethod
 
-from smagentic.magic import MagicModel
+from pydantic_magic import MagicModel
+
 from smagentic.task import PendingTaskStep, Task
 
 

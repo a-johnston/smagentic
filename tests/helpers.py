@@ -2,9 +2,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from pydantic import Field, PrivateAttr, ValidationError
+from pydantic_magic import MagicModel
 
 from smagentic.context import AppContext
-from smagentic.magic import MagicModel
 from smagentic.messages import AssistantMessage, TextContent, ToolCall
 from smagentic.providers import Provider
 from smagentic.runner import Runner

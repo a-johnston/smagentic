@@ -3,9 +3,9 @@ from pathlib import Path
 from typing import Annotated, Self
 
 from pydantic import Field
+from pydantic_magic import MagicModel
 
 from smagentic.agents import Agent
-from smagentic.magic import MagicModel
 from smagentic.providers import Provider
 from smagentic.tool import Tool
 from smagentic.toolboxes import Toolbox

@@ -1,6 +1,7 @@
 from typing import TYPE_CHECKING
 
-from smagentic.magic import NamedMagicModel
+from pydantic_magic import NamedMagicModel
+
 from smagentic.messages import AssistantMessage
 
 if TYPE_CHECKING:

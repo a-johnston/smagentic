@@ -4,9 +4,9 @@ import logging
 from abc import abstractmethod
 
 from pydantic import Field
+from pydantic_magic import NamedMagicModel
 
 from smagentic.agents.session import Session
-from smagentic.magic import NamedMagicModel
 from smagentic.messages import (
     AssistantMessage,
     Message,

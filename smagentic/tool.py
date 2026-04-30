@@ -9,8 +9,8 @@ from pydantic import (
     Field,
     PlainSerializer,
 )
+from pydantic_magic import NamedMagicModel
 
-from smagentic.magic import NamedMagicModel
 from smagentic.permissions import (
     Permission,
     PermissionKind,

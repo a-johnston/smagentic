@@ -2,9 +2,9 @@ from abc import abstractmethod
 from pathlib import Path
 
 from pydantic import Field
+from pydantic_magic import NamedMagicModel
 
 from smagentic.actions import Action
-from smagentic.magic import NamedMagicModel
 from smagentic.task import InitialTaskStep, PendingTaskStep, Task
 
 

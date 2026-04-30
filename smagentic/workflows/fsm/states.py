@@ -2,9 +2,9 @@ from collections.abc import Callable
 from typing import Annotated, cast
 
 from pydantic import PlainSerializer
+from pydantic_magic import NamedMagicModel
 
 from smagentic.context import FileAccess
-from smagentic.magic import NamedMagicModel
 from smagentic.task import PendingTaskStep, Task
 from smagentic.util import get_fqn, import_from_module
 
