@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import Field
 
+from smagentic._optional import require
 from smagentic.magic import MagicModel
 from smagentic.tool import Tool
 from smagentic.toolboxes.toolbox import Toolbox
@@ -43,6 +44,7 @@ class McpToolbox(Toolbox):
         return self._any_session
 
     async def connect(self) -> None:
+        require("mcp", "mcp")
         from mcp.client.session import ClientSession
 
         if self._session is not None:
