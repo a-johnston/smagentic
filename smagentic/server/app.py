@@ -9,7 +9,6 @@ from smagentic.actions import NextAction
 from smagentic.config import Config
 from smagentic.context import AppContext, use_app_context
 from smagentic.runner import Runner
-from smagentic.server import routes
 from smagentic.store import MemoryTaskStore, SqliteTaskStore, TaskStore
 from smagentic.toolboxes import Toolbox
 
@@ -36,7 +35,13 @@ async def _close_toolboxes(toolboxes: dict[str, Toolbox]) -> None:
 
 
 def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI:
+    from smagentic._optional import require
+
+    require("fastapi", "server")
+
     from fastapi import FastAPI
+
+    from smagentic.server import routes
 
     configs = [Config.load(p) for p in config_paths]
 
