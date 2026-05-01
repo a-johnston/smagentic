@@ -212,9 +212,7 @@ async def test_runner_spawn_and_collect():
             "dispatch": AgentState(
                 agent=dispatch_agent, transitions=["review"], prompt="spawn work"
             ),
-            "review": AgentState(
-                agent=review_agent, transitions=["done"], prompt="review results"
-            ),
+            "review": AgentState(agent=review_agent, transitions=["done"], prompt="review results"),
             "done": TerminalState(),
         },
     )

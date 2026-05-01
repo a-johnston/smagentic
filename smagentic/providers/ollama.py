@@ -12,6 +12,7 @@ from smagentic.messages import (
     ToolMessage,
     UserMessage,
 )
+from smagentic.optional import require
 from smagentic.providers.provider import Provider
 from smagentic.tool import Tool
 from smagentic.util import uuid_str
@@ -28,18 +29,23 @@ class OllamaProvider(Provider, key="ollama"):
     def _get_client(self) -> ollama.AsyncClient:
         import ollama
 
+        require("ollama", "ollama")
         if not self._client:
             self._client = ollama.AsyncClient(host=self.host)
         return self._client
 
-    async def complete(
+    async def get_message(
         self,
         *,
+        system: str,
         messages: list[Message],
         tools: list[Tool],
     ) -> AssistantMessage:
-        # TODO: Cache converted messages and only process new messages either way
-        ollama_messages = []
+        import ollama
+
+        ollama_messages: list[ollama.Message] = []
+        if system:
+            ollama_messages.append(ollama.Message(role="system", content=system))
         for message in messages:
             ollama_messages.extend(_to_ollama_message(message))
 

@@ -210,9 +210,7 @@ def test_smw_validates_transition_targets():
             name="test",
             initial_state="work",
             states={
-                "work": AgentState(
-                    agent=agent, prompt="do work", transitions=["nonexistent"]
-                ),
+                "work": AgentState(agent=agent, prompt="do work", transitions=["nonexistent"]),
             },
         )
 

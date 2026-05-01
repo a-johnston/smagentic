@@ -1,7 +1,6 @@
 import os
 from typing import TYPE_CHECKING, Any
 
-from anthropic import types
 from pydantic import PrivateAttr
 
 from smagentic.messages import (
@@ -14,6 +13,7 @@ from smagentic.messages import (
     ToolResult,
     UserMessage,
 )
+from smagentic.optional import require
 from smagentic.providers.provider import Provider
 from smagentic.tool import Tool
 
@@ -27,6 +27,7 @@ class AnthropicProvider(Provider):
     def _get_client(self) -> anthropic.AsyncAnthropic:
         import anthropic
 
+        require("anthropic", "anthropic")
         if not self._client:
             self._client = anthropic.AsyncAnthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
         return self._client
@@ -46,6 +47,8 @@ class AnthropicProvider(Provider):
         }
         if tools:
             kwargs["tools"] = [_to_anthropic_tool(t) for t in tools]
+
+        from anthropic import types
 
         response: anthropic.types.Message = await self._get_client().messages.create(**kwargs)
 
@@ -90,13 +93,6 @@ def _to_anthropic_tool_result(result: ToolResult) -> dict[str, Any]:
 def _to_anthropic_content(content: Content) -> dict[str, Any]:
     if isinstance(content, TextContent):
         return {"type": "text", "text": content.text}
-    if isinstance(content, ToolCall):
-        return {
-            "type": "tool_use",
-            "id": content.id,
-            "name": content.name,
-            "input": content.kwargs,
-        }
     if isinstance(content, ToolCall):
         return {
             "type": "tool_use",

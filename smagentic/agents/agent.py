@@ -7,6 +7,7 @@ from pydantic import Field
 from pydantic_magic import NamedMagicModel
 
 from smagentic.agents.session import Session
+from smagentic.code import make_code_tool
 from smagentic.messages import (
     AssistantMessage,
     Message,
@@ -43,15 +44,19 @@ class Agent(NamedMagicModel, abstract=True, default="common"):
 
 class CommonAgent(Agent):
     provider: Provider
+    enable_code_tool: bool = False
 
     _tool_map: dict[str, Tool] | None = None
 
     async def get_all_tools(self, open_set: set[str], *extra_tools: Tool) -> list[Tool]:
-        return [
+        tools = [
             *self.tools,
             *extra_tools,
             *await get_toolbox_tools(self.toolboxes, open_set),
         ]
+        if self.enable_code_tool:
+            tools.append(make_code_tool(tools))
+        return tools
 
     async def call(
         self,
