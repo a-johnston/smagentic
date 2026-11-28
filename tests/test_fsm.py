@@ -422,3 +422,15 @@ async def test_agent_state_no_scratch_dir_tool_when_no_file_access():
         CommonAgent.call = original_call
 
     assert "get_scratch_dir" not in captured_tools
+
+
+def test_transition_tool_schema_advertises_state_names():
+    import jsonschema
+
+    from smagentic.workflows.fsm.agent_state import TransitionCall, make_transition_tool
+
+    tool = make_transition_tool(["review", "done"])
+    # Agents (e.g. over MCP) validate arguments against the advertised schema before calling.
+    jsonschema.validate({"to_state": "done", "message": "m"}, tool.parameters)
+    result = tool.get_callable()(to_state="done", message="m")
+    assert result == TransitionCall(to_state="done", message="m")

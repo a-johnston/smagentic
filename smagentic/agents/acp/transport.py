@@ -41,6 +41,11 @@ class AcpTransport(MagicModel, abstract=True):
 
 class StdioAcpTransport(AcpTransport):
     command: list[str]
+    # Session working directory as seen by the agent process; defaults to the host cwd.
+    cwd: str | None = None
+    # Address the per-session MCP tool server binds to and advertises. An agent running in a
+    # container needs a guest-reachable address, e.g. the container bridge's host gateway.
+    tool_host: str = "127.0.0.1"
 
     _any_client: Any = PrivateAttr(default=None)
     _conn: Any = PrivateAttr(default=None)
@@ -97,7 +102,7 @@ class StdioAcpTransport(AcpTransport):
         from acp.schema import HttpMcpServer
 
         conn = await self._ensure_connected()
-        tool_server = ToolServer()
+        tool_server = ToolServer(host=self.tool_host)
         await tool_server.start()
 
         http_server = HttpMcpServer(
@@ -107,7 +112,7 @@ class StdioAcpTransport(AcpTransport):
             headers=[],
         )
 
-        response = await conn.new_session(cwd=os.getcwd(), mcp_servers=[http_server])
+        response = await conn.new_session(cwd=self.cwd or os.getcwd(), mcp_servers=[http_server])
         session = Session(session_id=response.session_id)
         self._tool_servers[response.session_id] = tool_server
         return session

@@ -32,9 +32,10 @@ class ToolServer:
     get_exiting_tool_calls after interacting with the agent.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, host: str = "127.0.0.1") -> None:
         from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 
+        self.host = host
         self._tools: dict[str, Tool] = {}
         self._mcp_server = self._build_mcp_server()
         self._session_manager = StreamableHTTPSessionManager(
@@ -56,7 +57,7 @@ class ToolServer:
     def url(self) -> str:
         if self.port is None:
             raise RuntimeError("ToolServer not started")
-        return f"http://127.0.0.1:{self.port}/mcp"
+        return f"http://{self.host}:{self.port}/mcp"
 
     async def set_tools(self, tools: list[Tool]) -> None:
         """Replace the current tool set. Takes effect on next list_tools call.
@@ -159,7 +160,7 @@ class ToolServer:
 
         config = uvicorn.Config(
             app=app,
-            host="127.0.0.1",
+            host=self.host,
             port=0,
             ws="websockets-sansio",
             log_level="warning",

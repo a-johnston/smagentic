@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any, ClassVar
 
 from pydantic import Field
@@ -42,8 +42,8 @@ class TransitionCall:
 
 
 def make_transition_tool(available_states: list[str]) -> Tool:
-    indexed = [(state, i) for i, state in enumerate(sorted(available_states), start=1)]
-    PossibleStates = Enum("PossibleStates", indexed)
+    # Values must be the state names: the schema advertises enum values, and agents send those.
+    PossibleStates = StrEnum("PossibleStates", {state: state for state in sorted(available_states)})
 
     @Tool.from_function
     def transition(
