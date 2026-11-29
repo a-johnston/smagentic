@@ -1,0 +1,16 @@
+version = 1
+
+[image]
+containerfile = ".devbox/Containerfile"
+context = ".devbox"                     # keep source, .git and worktrees out of builds
+
+[container]
+cpus = 4
+memory = "8G"
+
+[review]
+watch = ["prek.toml"]                   # hooks run on the host at commit time
+
+[environment]
+UV_LINK_MODE = "copy"                   # uv cache and .venv are on different filesystems
+PYTHONDONTWRITEBYTECODE = "1"           # keep __pycache__ out of the shared tree
