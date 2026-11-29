@@ -121,6 +121,7 @@ async def test_stopped_container_is_released_when_replaced(store, fake_env, open
     finally:
         await second_nodes.close()
     assert second.record.instance != stopped
+    assert second.replaced == stopped  # Said, since what it held that wasn't handed off is lost
     assert fake_env.released(first.record)
 
 

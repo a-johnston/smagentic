@@ -25,13 +25,22 @@ def render_entry(
     full: bool = True,
     instructions: bool | None = None,
     spawned: list[str] | None = None,
+    replaced: str | None = None,
 ) -> str:
     """The prompt sent when an agent node is entered. `full=False` is for a conversation that
     continues from an earlier entry: only what is new (message, start, child results) is sent,
     plus the instructions when `instructions` is set (the conversation is in a new state).
     `instructions` defaults to `full`. `spawned` lists children this step already started, when
-    it runs again (e.g. after a restart)."""
+    it runs again (e.g. after a restart). `replaced` names the agent's earlier container when it
+    had to be replaced."""
     sections: list[tuple[str, str]] = []
+    if replaced is not None:
+        where = f" `{start_name or start.name}`" if start is not None else " the start below"
+        body = (
+            f"Your earlier container ({replaced}) was gone, so you are in a new one, set up"
+            f" from{where}. Anything you hadn't handed off with `transition` is not here."
+        )
+        sections.append(("Container replaced", body))
     if full:
         sections.append(("Task", task_message))
     if incoming and (incoming != task_message or not full):

@@ -116,6 +116,7 @@ class AgentState(State):
             imports=imports,
             spawn_results=step.spawn_results,
             spawned=list(step.spawned_task_ids),
+            replaced=node.replaced,
             transitions=self.transitions,
             full=node.new_conversation,
             instructions=node.new_conversation or node.state_name != step.state_name,

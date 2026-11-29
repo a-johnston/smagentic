@@ -31,6 +31,9 @@ class Node:
     """Whether the session was opened by this entry (so the agent has no prior context)."""
     state_name: str | None = None
     """The workflow state the conversation was last in, kept by the agent state."""
+    replaced: str | None = None
+    """For this entry: the container it replaced (gone, stopped, or running another harness).
+    Whatever that container held and hadn't handed off is lost."""
 
     async def close(self) -> None:
         try:
@@ -85,35 +88,45 @@ class Nodes:
             if fresh:
                 await self._discard(key, environment)
 
-            record = await self._container(key, agent, environment)
+            record, replaced = await self._container(key, agent, environment)
             tool_list = await tools(environment, record) if tools is not None else []
 
             live = self._live.get(key)
             if live is not None and live.record == record and _alive(live.session):
                 live.tools.set_tools(tool_list)
                 live.new_conversation = False
+                live.replaced = None
                 return live
             if live is not None:
                 del self._live[key]
                 await _close_quietly(live)
 
             node = await self._open(key, agent, environment, record, tool_list)
+            node.replaced = replaced
             self._live[key] = node
             return node
 
     async def _container(
         self, key: ContainerKey, agent: AgentSpec, environment: Environment
-    ) -> ContainerRecord:
+    ) -> tuple[ContainerRecord, str | None]:
+        """The key's container, acquiring one if needed, and the instance it replaced if any."""
         record = await self.store.get_container(*key)
+        replaced = None
         if record is not None:
             if record.harness == agent.harness and await environment.is_alive(record):
-                return record
-            log.info("Replacing container %s for %s", record.instance, key)
+                return record, None
+            log.warning(
+                "Replacing container %s for %s (%s); work it didn't hand off is lost",
+                record.instance,
+                key,
+                "harness changed" if record.harness != agent.harness else "gone or stopped",
+            )
             # Release even when it looks gone: a stopped container would otherwise be left behind.
             await _release_quietly(environment, record)
+            replaced = record.instance
         record = await environment.acquire(key, agent.harness)
         await self.store.put_container(record)
-        return record
+        return record, replaced
 
     async def _open(
         self,

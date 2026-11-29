@@ -86,3 +86,20 @@ def test_entry_lists_children_already_spawned_in_this_state():
     assert "## Already spawned" in text
     assert "c1, c2" in text
     assert "don't spawn them again" in text
+
+
+def test_entry_says_when_the_container_was_replaced():
+    text = render_entry(
+        "",
+        task_message="t",
+        incoming="m",
+        start_name="feat",
+        start=START,
+        imports=[],
+        spawn_results={},
+        full=False,
+        replaced="devbox-old",
+    )
+    assert "## Container replaced" in text
+    assert "devbox-old" in text
+    assert "`feat`" in text
