@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from smagentic.task import Revision
 from smagentic.tools import Tool
@@ -11,14 +11,12 @@ if TYPE_CHECKING:
     from smagentic.store import ContainerRecord
 
 
-class Placed(Protocol):
+@dataclass(frozen=True)
+class Placed:
     """Where an agent works: its container and the environment that manages it."""
 
-    @property
-    def environment(self) -> Environment: ...
-
-    @property
-    def record(self) -> ContainerRecord: ...
+    environment: Environment
+    record: ContainerRecord
 
 
 @dataclass

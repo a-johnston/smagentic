@@ -5,9 +5,9 @@ import jsonschema
 import pytest
 
 from smagentic.environments import ContainerKey, EnvironmentError
-from smagentic.nodes import Node
 from smagentic.task import Revision
 from smagentic.workflows.fsm.control import (
+    Placed,
     TransitionCall,
     make_spawn_tool,
     make_state_tool,
@@ -17,16 +17,8 @@ from tests.fakes.environment import FakeEnvironment
 from tests.fakes.git import commit_file, git
 
 
-async def _node(fake_env: FakeEnvironment, role: str = "implement") -> Node:
-    record = await fake_env.acquire(ContainerKey("t", "work", role), "pi")
-    return Node(
-        key=ContainerKey("t", "work", role),
-        record=record,
-        environment=fake_env,
-        session=cast(Any, None),
-        tools=cast(Any, None),
-        new_conversation=True,
-    )
+async def _node(fake_env: FakeEnvironment, role: str = "implement") -> Placed:
+    return Placed(fake_env, await fake_env.acquire(ContainerKey("t", "work", role), "pi"))
 
 
 class ExportSpy:

@@ -1,6 +1,5 @@
 import asyncio
 import logging
-from dataclasses import dataclass
 from typing import ClassVar
 
 from smagentic.context import get_app_context
@@ -29,12 +28,6 @@ def _task_message(task: Task) -> str:
     while step.maybe_previous is not None:
         step = step.maybe_previous
     return getattr(step, "message", "")
-
-
-@dataclass
-class _Placed:
-    environment: Environment
-    record: ContainerRecord
 
 
 async def _place(node: Placed, revision: Revision) -> str:
@@ -81,7 +74,7 @@ class AgentState(State):
         async def tools(environment: Environment, record: ContainerRecord) -> list[Tool]:
             # Runs before the session opens: harnesses only list tools when a session starts.
             nonlocal start_name, imports
-            placed = _Placed(environment, record)
+            placed = Placed(environment, record)
             if step.start is not None:
                 start_name = await _place(placed, step.start)
             imports = [(await _place(placed, revision), revision) for revision in step.imports]
