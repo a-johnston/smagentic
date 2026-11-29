@@ -128,3 +128,18 @@ async def test_permission_requests_are_allowed(tmp_path, tools):
         await session.close()
     (permission,) = events(script, "permission")
     assert permission["outcome"] == {"outcome": "selected", "optionId": "yes"}
+
+
+async def test_auth_status_is_handled_not_logged_as_an_error(tmp_path, tools, caplog):
+    script = write_script(tmp_path / "s.json", [[{"auth": "unauthenticated"}, {"say": "ok"}]])
+    session = await _open(script, tools, tmp_path)
+    try:
+        assert session.auth_state == "authenticated"
+        assert await session.prompt("go") == "ok"
+        assert session.auth_state == "unauthenticated"
+    finally:
+        await session.close()
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("unauthenticated" in w for w in warnings)
+    assert not any("Fake Pro" in r.getMessage() for r in caplog.records)

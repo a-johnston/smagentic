@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack
 from typing import Any, Self, cast
 
 from acp import PROTOCOL_VERSION, Client, spawn_agent_process
+from acp.router import Route
 from acp.schema import (
     AgentMessageChunk,
     AllowedOutcome,
@@ -28,6 +29,7 @@ from smagentic.acp.options import choose_option
 log = logging.getLogger(__name__)
 
 BYPASS_MODE = "bypassPermissions"
+AUTH_STATUS = "auth/status_update"
 _STDERR_LINES = 40
 
 
@@ -78,6 +80,8 @@ class AcpSession:
         self._stderr: collections.deque[str] = collections.deque(maxlen=_STDERR_LINES)
         self._stderr_task: asyncio.Task[None] | None = None
         self.session_id = ""
+        self.auth_state: str | None = None
+        """The harness's login state, if it reports one (claude-agent-acp: "authenticated")."""
 
     @classmethod
     async def open(
@@ -100,6 +104,7 @@ class AcpSession:
                 )
             )
             session = cls(stack, conn, process, client)
+            session._route_auth_status()
             session._start_stderr_drain()
         except BaseException:
             await stack.aclose()
@@ -160,6 +165,27 @@ class AcpSession:
         )
         # Options can change with the selection (e.g. thinking levels per model).
         return _selects(response.config_options) if response is not None else options
+
+    def _route_auth_status(self) -> None:
+        """Handle claude-agent-acp's `auth/status_update` notification. It isn't in the ACP schema
+        and has no `_` extension prefix, so the router would otherwise log every one as an error.
+        The router has no public hook for it; the route is added on the (pinned) library's
+        connection directly, before anything is sent."""
+        try:
+            router = self._conn._conn._handler
+        except AttributeError:
+            log.debug("Cannot route auth/status_update on this acp version")
+            return
+        router.add_route(Route(method=AUTH_STATUS, func=self._auth_status, kind="notification"))
+
+    async def _auth_status(self, params: Any) -> None:
+        # Only the state: the params also carry account details such as the login email.
+        state = params.get("state") if isinstance(params, dict) else None
+        self.auth_state = state if isinstance(state, str) else None
+        if self.auth_state == "authenticated":
+            log.debug("Harness is authenticated")
+        else:
+            log.warning("Harness reports auth state %r; it may need logging in", self.auth_state)
 
     def _start_stderr_drain(self) -> None:
         stream = self._process.stderr

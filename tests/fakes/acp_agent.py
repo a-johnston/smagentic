@@ -11,6 +11,8 @@ The script is a JSON list of turns, one per prompt; each turn is a list of actio
   latest prompt's "## Start from" heading.
 - {"shell": cmd}: run a shell command in the session's cwd
 - {"permission": title}: ask the client for permission
+- {"auth": state}: send claude-agent-acp's `auth/status_update` notification (also sent with
+  "authenticated" at session/new)
 - {"exit": code}: exit the process immediately
 
 A prompt past the end of the script runs an empty turn. Turns are counted across processes using
@@ -135,6 +137,7 @@ class ScriptedAgent:
             ],
             tools=session.tools,
         )
+        await self._auth_status("authenticated")
         return NewSessionResponse(
             session_id=session_id,
             modes=SessionModeState(
@@ -205,11 +208,20 @@ class ScriptedAgent:
             self.log.add(
                 "permission", outcome=response.outcome.model_dump(by_alias=True, exclude_none=True)
             )
+        elif "auth" in action:
+            await self._auth_status(action["auth"])
         elif "exit" in action:
             sys.stdout.flush()
             os._exit(int(action["exit"]))
         else:
             raise ValueError(f"unknown action {action}")
+
+    async def _auth_status(self, state: str) -> None:
+        # Not part of the ACP schema: claude-agent-acp sends it unprompted at session start.
+        await self.conn._conn.send_notification(
+            "auth/status_update",
+            {"state": state, "accounts": [{"label": "Fake Pro", "active": True}]},
+        )
 
     async def _list_tools(self, session: Session) -> list[str]:
         server = next((s for s in session.mcp_servers if isinstance(s, HttpMcpServer)), None)
