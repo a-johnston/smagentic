@@ -2,11 +2,17 @@ import asyncio
 
 import pytest
 
-from smagentic.actions import NextAction, StopAction
+from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.context import AppContext
 from smagentic.store import MemoryTaskStore
-from smagentic.task import SPAWN_RESULTS_KEY, PendingTaskStep, Revision, SpawnResult, Task
-from smagentic.workflows.fsm import MethodContext, MethodState, StateMachineWorkflow, TerminalState
+from smagentic.task import PendingTaskStep, Revision, SpawnResult, Task
+from smagentic.workflows.fsm import (
+    MethodContext,
+    MethodState,
+    StateMachineWorkflow,
+    TerminalState,
+    UserState,
+)
 from tests.helpers import runner_in_context
 
 BASE = Revision(source="host", name="main", id="0" * 40)
@@ -105,12 +111,56 @@ async def test_parent_waits_for_children_and_imports_their_revisions():
     assert result.task.step.previous.message == "merged"
     (merge_task,) = seen
     assert merge_task.step.imports == [_rev("a"), _rev("b")]
-    spawn_results = merge_task.context[SPAWN_RESULTS_KEY]
+    spawn_results = merge_task.step.spawn_results
     assert len(spawn_results) == 2
     for child_id, child_result in spawn_results.items():
         child = await store.get(child_id)
         assert isinstance(child, StopAction)
-        assert child_result["status"] == "success"
-        produced = child.task.latest_produced()
-        assert produced is not None
-        assert child_result["produced"] == produced.model_dump()
+        assert child_result.status == "success"
+        assert child_result.produced == child.task.latest_produced()
+    assert "__spawn_results__" not in merge_task.context
+
+
+async def test_user_state_waits_for_children_and_hands_their_results_on():
+    seen: list[Task] = []
+
+    async def dispatch(ctx: MethodContext) -> str:
+        assert ctx.app is not None
+        await ctx.app.run_workflow("child", "a", parent_task=ctx.task, base=BASE)
+        return "dispatched"
+
+    def merge(ctx: MethodContext) -> str:
+        seen.append(ctx.task)
+        return "merged"
+
+    parent = StateMachineWorkflow(
+        name="parent",
+        initial_state="dispatch",
+        states={
+            "dispatch": MethodState(fn=dispatch, to_state="approve"),
+            "approve": UserState(transitions=["merge"]),
+            "merge": MethodState(fn=merge, to_state="done"),
+            "done": TerminalState(),
+        },
+    )
+    store = MemoryTaskStore()
+    async with runner_in_context(parent, _child_workflow(delay=0.2), store=store) as app_ctx:
+        task_id = await app_ctx.runner.submit_new(parent, "go")
+        waiting = await app_ctx.runner.get_future(task_id)
+
+        # The user gate is reached only once the child is done, with its results.
+        assert isinstance(waiting, PendingAction), waiting
+        (child_id,) = waiting.task.step.dependencies
+        assert isinstance(await store.get(child_id), StopAction)
+        assert waiting.task.step.imports == [_rev("a")]
+        assert list(waiting.task.step.spawn_results) == [child_id]
+
+        approve = parent.states["approve"]
+        assert isinstance(approve, UserState)
+        replied = approve.apply_user_input(waiting.task, "merge", "go ahead")
+        result = await (await app_ctx.runner.submit(replied))
+
+    assert isinstance(result, StopAction), result
+    (merge_task,) = seen
+    assert merge_task.step.imports == [_rev("a")]
+    assert list(merge_task.step.spawn_results) == [child_id]

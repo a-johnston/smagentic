@@ -31,6 +31,9 @@ class StateMachineWorkflow(Workflow):
             raise ValueError(f"Mismatched workflow names {task.workflow_name} != {self.name}")
         if not (state := self.states.get(task.step.state_name)):
             raise ValueError(f"State {task.step.state_name} not defined in workflow {self.name}")
+        if isinstance(state, UserState):
+            # Reached through the runner only to wait for children first; now it pauses.
+            return PendingAction(task=task, prompt=state.prompt, transitions=state.transitions)
 
         try:
             next_task = await state.execute(task)
@@ -45,6 +48,8 @@ class StateMachineWorkflow(Workflow):
 
     def submitted_action(self, task: Task[PendingTaskStep]) -> Action:
         state = self.states.get(task.step.state_name)
-        if isinstance(state, UserState):
+        # A user state that follows spawned children is queued like any other step, so the
+        # runner waits for them (and records their results) before it pauses.
+        if isinstance(state, UserState) and not task.step.dependencies:
             return PendingAction(task=task, prompt=state.prompt, transitions=state.transitions)
         return NextAction(task=task)

@@ -15,16 +15,16 @@ from smagentic.context import (
     use_app_context,
 )
 from smagentic.queue import MemoryStateQueue, StateQueue
-from smagentic.task import SPAWN_RESULTS_KEY, PendingTaskStep, Revision, SpawnResult, Task
+from smagentic.task import PendingTaskStep, Revision, SpawnResult, Task
 from smagentic.workflows import Workflow
 
 log = logging.getLogger(__name__)
 
 
 def _apply_spawn_results(task: Task[PendingTaskStep], results: dict[str, SpawnResult]) -> None:
-    """Record finished children on the step that waited for them: their results in the context,
-    and the revisions they produced as imports for the next node."""
-    task.context[SPAWN_RESULTS_KEY] = {tid: result.model_dump() for tid, result in results.items()}
+    """Record finished children on the step that waited for them: their results, and the
+    revisions they produced as imports for the node."""
+    task.step.spawn_results = dict(results)
     imports = list(task.step.imports)
     for result in results.values():
         if result.produced is not None and result.produced not in imports:

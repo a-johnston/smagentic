@@ -53,7 +53,12 @@ class UserState(State):
                 f"Illegal transition {next_state!r} from {task.step.state_name!r};"
                 f" options are {self.transitions}"
             )
-        return task.with_step(task.step.finalize(message=message).next_step(next_state))
+        # Children's results wait at the gate for the node after it.
+        step = task.step
+        next_step = step.finalize(message=message).next_step(
+            next_state, imports=step.imports, spawn_results=step.spawn_results
+        )
+        return task.with_step(next_step)
 
 
 @dataclass

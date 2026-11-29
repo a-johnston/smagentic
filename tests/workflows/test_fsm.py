@@ -11,6 +11,7 @@ from smagentic.task import FinalizedTaskStep, PendingTaskStep, Revision, Task
 from smagentic.workflows.fsm import (
     MethodContext,
     MethodState,
+    State,
     StateMachineWorkflow,
     TerminalState,
     UserState,
@@ -193,15 +194,35 @@ async def test_smw_routes_method_error():
     _roundtrip(action)
 
 
+class ExplodingState(State, key="exploding"):
+    async def execute(self, task: Task[PendingTaskStep]) -> Task:
+        raise RuntimeError("boom")
+
+
 async def test_smw_state_exception_stops_task():
     workflow = StateMachineWorkflow(
         name="test",
-        initial_state="ask",
-        states={"ask": UserState(transitions=["done"]), "done": TerminalState()},
+        initial_state="boom",
+        states={"boom": ExplodingState(), "done": TerminalState()},
     )
     action = await workflow.process_step(_make_pending_task(workflow, "x"))
     assert isinstance(action, StopAction)
-    assert "Cannot execute UserState" in str(action.task.step.exception)
+    assert "RuntimeError: boom" in str(action.task.step.exception)
+
+
+async def test_smw_processing_a_user_step_pauses_it():
+    # A user step is queued (rather than paused on submission) when it must wait for children.
+    workflow = StateMachineWorkflow(
+        name="test",
+        initial_state="ask",
+        states={"ask": UserState(prompt="Ok?", transitions=["done"]), "done": TerminalState()},
+    )
+    task = _make_pending_task(workflow, "x")
+    task.step.previous.spawned_task_ids.append("child")
+    assert isinstance(workflow.submitted_action(task), NextAction)
+    action = await workflow.process_step(task)
+    assert isinstance(action, PendingAction)
+    assert (action.prompt, action.transitions) == ("Ok?", ["done"])
 
 
 def test_smw_validates_initial_state():

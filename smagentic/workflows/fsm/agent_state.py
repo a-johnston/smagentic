@@ -6,14 +6,7 @@ from smagentic.context import get_app_context
 from smagentic.environments import ContainerKey, Environment
 from smagentic.nodes import Node
 from smagentic.store import ContainerRecord
-from smagentic.task import (
-    SPAWN_RESULTS_KEY,
-    PendingTaskStep,
-    Revision,
-    SpawnResult,
-    Task,
-    TaskStep,
-)
+from smagentic.task import PendingTaskStep, Revision, Task, TaskStep
 from smagentic.tools import Tool
 from smagentic.workflows.fsm.control import (
     Placed,
@@ -111,11 +104,6 @@ class AgentState(State):
         node = await app.nodes.enter(key, app.agents[self.agent], fresh=self.fresh, tools=tools)
         node.tools.take_exits()  # Drop anything left over from an earlier entry.
 
-        spawn_results: dict[str, SpawnResult] = {}
-        if step.maybe_previous is not None and step.dependencies:
-            raw = task.context.get(SPAWN_RESULTS_KEY, {})
-            spawn_results = {tid: SpawnResult.model_validate(r) for tid, r in raw.items()}
-
         prompt = render_entry(
             self.prompt,
             task_message=_task_message(task),
@@ -123,7 +111,7 @@ class AgentState(State):
             start_name=start_name,
             start=step.start,
             imports=imports,
-            spawn_results=spawn_results,
+            spawn_results=step.spawn_results,
             transitions=self.transitions,
             full=node.new_conversation,
             instructions=node.new_conversation or node.state_name != step.state_name,

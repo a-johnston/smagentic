@@ -6,9 +6,6 @@ from pydantic_magic import MagicModel
 
 from smagentic.util import format_exc, uuid_str
 
-SPAWN_RESULTS_KEY = "__spawn_results__"
-"""Task context key under which a step that waited on children gets their SpawnResults."""
-
 
 class Revision(BaseModel, frozen=True):
     """A VCS revision: a named branch and a commit in some source.
@@ -39,6 +36,8 @@ class TaskStep(MagicModel, abstract=True):
     """What the node for this step starts from."""
     imports: list[Revision] = Field(default_factory=list)
     """Further revisions to import into the node, e.g. spawned children's results."""
+    spawn_results: dict[str, SpawnResult] = Field(default_factory=dict)
+    """The results of the children this step waited for, by task id."""
 
     @property
     def previous(self) -> FinalizedTaskStep:
@@ -80,12 +79,14 @@ class FinalizedTaskStep(TaskStep):
         *,
         start: Revision | None = None,
         imports: list[Revision] | None = None,
+        spawn_results: dict[str, SpawnResult] | None = None,
     ) -> PendingTaskStep:
         return PendingTaskStep(
             state_name=state_name,
             maybe_previous=self,
             start=start or self.produced or self.start,
             imports=imports or [],
+            spawn_results=spawn_results or {},
         )
 
 
