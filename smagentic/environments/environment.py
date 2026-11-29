@@ -24,8 +24,9 @@ class EnvironmentError(RuntimeError):
 class Environment(NamedMagicModel, abstract=True):
     """Where agents run: a project checkout on the host plus provider options.
 
-    The host checkout is the hub for every branch: revisions are exported to it, imported from it,
-    and landed onto it.
+    Revisions move between containers directly, from one container's clone into another's, so
+    agents handing work to each other leave the host checkout alone. Work reaches the host
+    checkout only by landing.
     """
 
     project: Path
@@ -65,19 +66,21 @@ class Environment(NamedMagicModel, abstract=True):
 
     @abstractmethod
     async def export(self, record: ContainerRecord, branch: str) -> Revision:
-        """Export `branch` from the container to the host. The result has `host` set."""
+        """Hand off `branch` of the container: the revision naming its current commit, which
+        other containers can import (also after this one is released)."""
 
     @abstractmethod
     async def import_revision(self, record: ContainerRecord, revision: Revision) -> str:
-        """Import a host revision into the container; returns the name it appears under there."""
+        """Make `revision` (from another container, or a host branch) available in the
+        container at exactly its commit; returns the name it appears under there."""
 
     @abstractmethod
     async def land(self, revision: Revision, onto: str) -> str:
-        """Land `revision` onto the host branch `onto`; returns the landed commit."""
+        """Land a container's `revision` onto the host branch `onto`; returns the landed commit."""
 
     @abstractmethod
     async def release(self, record: ContainerRecord) -> None:
-        """Remove the container."""
+        """Remove the container. Its branches stay importable and landable."""
 
     @abstractmethod
     async def base(self) -> Revision:

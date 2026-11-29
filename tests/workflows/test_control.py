@@ -54,7 +54,7 @@ def test_schema_is_the_same_for_every_state(tmp_path):
 
 
 def test_current_state_tool_describes_the_state():
-    start = Revision(source="fake-1", name="feat", id="abcdef1234567890" + "0" * 24, host="x")
+    start = Revision(source="fake-1", name="feat", id="abcdef1234567890" + "0" * 24)
     review = make_state_tool("review", "Review it.", ["implement", "approve"], "host/x", start)
     implement = make_state_tool("implement", "", ["review"], None, None)
     assert review.name == "current_state"
@@ -80,8 +80,8 @@ async def test_clean_committed_branch_transitions_and_exports(fake_env, project)
     assert call.to_state == "review"
     assert call.message == "did it"
     assert call.produced.id == commit
-    assert call.produced.host == f"{node.record.instance}/feat"
-    assert git(project, "rev-parse", call.produced.host) == commit
+    assert call.produced == Revision(source=node.record.instance, name="feat", id=commit)
+    assert git(project, "branch", "--format=%(refname:short)") == "main"  # The host is untouched
     assert "review" in str(call)
 
 

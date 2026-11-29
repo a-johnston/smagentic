@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from smagentic.environments import ContainerKey, EnvironmentError
+from smagentic.task import Revision
 from tests.fakes.environment import FakeEnvironment
 from tests.fakes.git import commit_file, git
 
@@ -11,10 +12,13 @@ def _key(role: str = "implement") -> ContainerKey:
     return ContainerKey("task-1", "work", role)
 
 
+def _host_branches(project: Path) -> list[str]:
+    return git(project, "branch", "--format=%(refname:short)").split()
+
+
 async def test_round_trip(fake_env: FakeEnvironment, project: Path):
     base = await fake_env.base()
-    assert (base.source, base.name, base.host) == ("host", "main", "main")
-    assert base.id == git(project, "rev-parse", "HEAD")
+    assert base == Revision(source="host", name="main", id=git(project, "rev-parse", "HEAD"))
 
     first = await fake_env.acquire(_key(), "pi")
     assert first.instance == "fake-1"
@@ -26,24 +30,46 @@ async def test_round_trip(fake_env: FakeEnvironment, project: Path):
     assert await fake_env.is_clean(first)
     assert await fake_env.resolve(first, "feat") == commit
 
+    # Handing off names the commit in its container; nothing reaches the host yet.
     revision = await fake_env.export(first, "feat")
-    assert (revision.source, revision.name, revision.id) == ("fake-1", "feat", commit)
-    assert revision.host == "fake-1/feat"
-    assert git(project, "rev-parse", "fake-1/feat") == commit
+    assert revision == Revision(source="fake-1", name="feat", id=commit)
+    assert _host_branches(project) == ["main"]
 
     second = await fake_env.acquire(_key("review"), "claude")
     assert second.instance == "fake-2"
     name = await fake_env.import_revision(second, revision)
     assert name == "host/fake-1/feat"
     assert await fake_env.resolve(second, name) == commit
+    assert await fake_env.import_revision(second, base) == "host/main"
+
+    # A released container's clone is kept, as devbox keeps it: it can still be imported and landed.
+    await fake_env.release(first)
+    assert not await fake_env.is_alive(first)
+    third = await fake_env.acquire(_key("other"), "pi")
+    assert await fake_env.resolve(third, await fake_env.import_revision(third, revision)) == commit
 
     landed = await fake_env.land(revision, "main")
     assert git(project, "rev-parse", "main") == landed
     assert (project / "hello.py").exists()
     assert git(project, "status", "--porcelain") == ""
+    assert _host_branches(project) == ["main"]
 
-    await fake_env.release(first)
-    assert not await fake_env.is_alive(first)
+
+async def test_import_pins_the_handed_off_commit(fake_env: FakeEnvironment):
+    source = await fake_env.acquire(_key(), "pi")
+    clone = Path(source.workdir)
+    git(clone, "checkout", "-q", "-b", "feat")
+    commit_file(clone, "a.txt", "a\n")
+    revision = await fake_env.export(source, "feat")
+    commit_file(clone, "b.txt", "b\n")  # The source carries on after handing off.
+    target = await fake_env.acquire(_key("review"), "claude")
+    name = await fake_env.import_revision(target, revision)
+    assert await fake_env.resolve(target, name) == revision.id
+
+
+async def test_land_of_a_host_revision_raises(fake_env: FakeEnvironment):
+    with pytest.raises(EnvironmentError, match="already on the host"):
+        await fake_env.land(await fake_env.base(), "main")
 
 
 async def test_is_clean_false_with_uncommitted_file(fake_env: FakeEnvironment):

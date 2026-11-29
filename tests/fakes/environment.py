@@ -1,7 +1,7 @@
-"""A git-backed fake environment: each "container" is a clone of the project under `root`."""
+"""A git-backed fake environment: each "container" is a clone of the project under `root`, kept
+(like a devbox clone) after the container is released."""
 
 import asyncio
-import shutil
 import sys
 from itertools import count
 from pathlib import Path
@@ -60,7 +60,7 @@ class FakeEnvironment(Environment, key="fake"):
         )
 
     async def is_alive(self, record: ContainerRecord) -> bool:
-        return self._clone(record).is_dir()
+        return self._clone(record).is_dir() and not self.released(record)
 
     def acp_command(self, record: ContainerRecord) -> list[str]:
         return [sys.executable, str(FAKE_AGENT), self.scripts[record.role]]
@@ -77,28 +77,41 @@ class FakeEnvironment(Environment, key="fake"):
         except EnvironmentError:
             raise EnvironmentError(f"no branch {branch!r} in {record.instance}") from None
 
+    def _source(self, revision: Revision) -> Path:
+        """Where a revision's branch lives: the host checkout, or a (possibly released) clone."""
+        return self.project if revision.source == "host" else self.root / revision.source
+
     async def export(self, record: ContainerRecord, branch: str) -> Revision:
-        commit = await self.resolve(record, branch)
-        host = f"{record.instance}/{branch}"
-        await _git(self.project, "fetch", "-q", record.workdir, f"+{branch}:refs/heads/{host}")
-        return Revision(source=record.instance, name=branch, id=commit, host=host)
+        return Revision(source=record.instance, name=branch, id=await self.resolve(record, branch))
 
     async def import_revision(self, record: ContainerRecord, revision: Revision) -> str:
-        if revision.host is None:
-            raise EnvironmentError(f"revision {revision.name!r} has not been exported to the host")
-        name = f"host/{revision.host}"
+        # Like devbox sync --from: straight from the source's clone, pinned to the handed-off commit.
+        where = "" if revision.source == "host" else f"{revision.source}/"
+        name = f"host/{where}{revision.name}"
+        clone = self._clone(record)
         await _git(
-            self._clone(record),
-            "fetch",
-            "-q",
-            str(self.project),
-            f"+{revision.host}:refs/heads/{name}",
+            clone, "fetch", "-q", str(self._source(revision)), f"+{revision.name}:refs/heads/{name}"
         )
+        try:
+            await _git(clone, "update-ref", f"refs/heads/{name}", revision.id)
+        except EnvironmentError as exc:
+            raise EnvironmentError(
+                f"commit {revision.id[:12]} of {revision.name!r} from {revision.source} is no"
+                f" longer available: {exc}"
+            ) from None
         return name
 
     async def land(self, revision: Revision, onto: str) -> str:
-        if revision.host is None:
-            raise EnvironmentError(f"revision {revision.name!r} has not been exported to the host")
+        if revision.source == "host":
+            raise EnvironmentError(f"{revision.name!r} is already on the host; nothing to land")
+        # Like devbox land: copy the branch into a hidden ref, never a host branch.
+        await _git(
+            self.project,
+            "fetch",
+            "-q",
+            str(self._source(revision)),
+            f"+{revision.name}:refs/fake/{revision.source}/{revision.name}",
+        )
         current = await _git(self.project, "symbolic-ref", "--short", "-q", "HEAD")
         if current != onto:
             raise EnvironmentError(f"host checkout is on {current!r}, not {onto!r}")
@@ -122,9 +135,25 @@ class FakeEnvironment(Environment, key="fake"):
         return commit
 
     async def release(self, record: ContainerRecord) -> None:
-        shutil.rmtree(self._clone(record), ignore_errors=True)
+        # Like devbox rm: the container goes, its clone stays for importing and landing.
+        self._released.mkdir(parents=True, exist_ok=True)
+        (self._released / record.instance).touch()
+
+    @property
+    def _released(self) -> Path:
+        return self.root / ".released"
+
+    def released(self, record: ContainerRecord) -> bool:
+        return (self._released / record.instance).exists()
+
+    def live_instances(self) -> list[str]:
+        return sorted(
+            path.name
+            for path in self.root.glob("fake-*")
+            if path.is_dir() and not (self._released / path.name).exists()
+        )
 
     async def base(self) -> Revision:
         branch = await _git(self.project, "symbolic-ref", "--short", "HEAD")
         commit = await _git(self.project, "rev-parse", "HEAD")
-        return Revision(source="host", name=branch, id=commit, host=branch)
+        return Revision(source="host", name=branch, id=commit)

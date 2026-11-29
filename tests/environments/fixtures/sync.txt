@@ -1,1 +1,1 @@
-devbox-purple: purple/feat: delivered as host/purple/feat (no local branch)
+devbox-purple: pink/feat: delivered as host/pink/feat (no local branch)

@@ -4,7 +4,7 @@ from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.store import ContainerRecord, TaskStore, status_from_action
 from smagentic.task import PendingTaskStep, Revision, Task
 
-R1 = Revision(source="fake-1", name="feat", id="a" * 40, host="fake-1/feat")
+R1 = Revision(source="fake-1", name="feat", id="a" * 40)
 
 
 def _pending(workflow_name: str = "wf") -> Task[PendingTaskStep]:

@@ -23,7 +23,7 @@ Python ≥3.14 (3.15 must also pass). Annotations are deferred (PEP 649).
 ## Modules
 
 - `task.py`: `Task`, the step chain (`PendingTaskStep`, `FinalizedTaskStep`, `InitialTaskStep`),
-  `Revision` (source instance or `"host"`, branch name, commit, exported host branch) and
+  `Revision` (source instance or `"host"`, branch name, commit) and
   `SpawnResult`. A step's `start` is what its node works from, `imports` are extra revisions
   (children's results), and `produced` is what it handed on. `next_step` carries
   `produced or start` forward.
@@ -34,8 +34,8 @@ Python ≥3.14 (3.15 must also pass). Annotations are deferred (PEP 649).
 - `agents.py`: `AgentSpec` (harness, model, effort).
 - `environments/`: the `Environment` interface (acquire/release containers, `is_clean`,
   `resolve`, `export`, `import_revision`, `land`, `base`) and `DevboxEnvironment`, which runs one
-  `devbox` CLI call per operation. The host checkout (`project`) is the hub that branches move
-  through.
+  `devbox` CLI call per operation. Branches move container to container (`devbox sync --from`);
+  only landing touches the host checkout (`project`). Released containers stay importable.
 - `config.py`: `Config` (`agents`, `environments`, `workflows`; `include` and `modules`) and
   `validate_references`.
 - `acp/`: `AcpSession` drives one harness process over ACP: no fs or terminal capabilities,
@@ -52,7 +52,7 @@ Python ≥3.14 (3.15 must also pass). Annotations are deferred (PEP 649).
   `render_entry`, and re-prompts up to `MAX_HINTS` if the agent doesn't transition. Harnesses
   read the tool list once per session, and a session can span states that share a role, so tool
   schemas and descriptions never name states. `transition` (`control.py`) checks `to_state`, a
-  clean tree and an existing branch through the environment, and exports unless the branch is
+  clean tree and an existing branch through the environment, and hands off the branch unless it is
   the unchanged start. The other states are
   `UserState`, `MethodState` (callable gets a `MethodContext`; `land.land_latest` lands the
   latest produced revision onto the task's base) and `TerminalState`.

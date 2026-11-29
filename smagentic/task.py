@@ -13,14 +13,14 @@ SPAWN_RESULTS_KEY = "__spawn_results__"
 class Revision(BaseModel, frozen=True):
     """A VCS revision: a named branch and a commit in some source.
 
-    `source` is the environment instance the revision lives in, or "host" for the host checkout.
-    `host` is the host branch it was exported as, when it has been exported.
+    `source` is the environment instance (container) whose branch `name` it is, or "host" for
+    a branch of the host checkout. Revisions move between containers directly; only landing
+    puts one on the host.
     """
 
     source: str
     name: str
     id: str
-    host: str | None = None
 
 
 class SpawnResult(BaseModel):

@@ -7,9 +7,9 @@ from smagentic.task import (
     Task,
 )
 
-R1 = Revision(source="fake-1", name="feat", id="a" * 40, host="fake-1/feat")
-R2 = Revision(source="fake-2", name="fix", id="b" * 40, host="fake-2/fix")
-BASE = Revision(source="host", name="main", id="c" * 40, host="main")
+R1 = Revision(source="fake-1", name="feat", id="a" * 40)
+R2 = Revision(source="fake-2", name="fix", id="b" * 40)
+BASE = Revision(source="host", name="main", id="c" * 40)
 
 
 def _pending(state: str = "a") -> Task[PendingTaskStep]:

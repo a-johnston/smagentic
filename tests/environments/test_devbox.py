@@ -148,39 +148,87 @@ async def test_resolve_missing_branch_raises(env: DevboxEnvironment, devbox: Dev
         await env.resolve(RECORD, "nope")
 
 
-async def test_export(env: DevboxEnvironment, devbox: Devbox):
+def verify(branch: str) -> str:
+    return f"exec git rev-parse --verify {branch}^{{commit}}"
+
+
+async def test_export_names_the_commit_in_the_container(env: DevboxEnvironment, devbox: Devbox):
+    # Nothing is copied to the host: the next node imports it from this container's clone.
+    devbox.respond(verify("feat"), stdout=FEAT + "\n")
     revision = await env.export(RECORD, "feat")
-    assert devbox.calls == [["fetch", "devbox-purple", "--json"]]
-    assert revision == Revision(source="devbox-purple", name="feat", id=FEAT, host="purple/feat")
+    assert devbox.calls == [
+        ["exec", "devbox-purple", "--", "git", "rev-parse", "--verify", "feat^{commit}"]
+    ]
+    assert revision == Revision(source="devbox-purple", name="feat", id=FEAT)
 
 
-async def test_export_of_unchanged_branch_raises(env: DevboxEnvironment):
-    with pytest.raises(EnvironmentError, match="no commits beyond the host HEAD"):
-        await env.export(RECORD, "main")
-
-
-async def test_export_of_unknown_branch_raises(env: DevboxEnvironment):
+async def test_export_of_unknown_branch_raises(env: DevboxEnvironment, devbox: Devbox):
+    devbox.respond(verify("nope"), stderr="fatal: Needed a single revision\n", exit=128)
     with pytest.raises(EnvironmentError, match="nope"):
         await env.export(RECORD, "nope")
 
 
-async def test_import_revision(env: DevboxEnvironment, devbox: Devbox):
-    revision = Revision(source="devbox-pink", name="feat", id=FEAT, host="pink/feat")
+async def test_import_from_another_container(env: DevboxEnvironment, devbox: Devbox):
+    devbox.respond(verify("host/pink/feat"), stdout=FEAT + "\n")
+    revision = Revision(source="devbox-pink", name="feat", id=FEAT)
     assert await env.import_revision(RECORD, revision) == "host/pink/feat"
-    assert devbox.calls == [["sync", "devbox-purple", "-b", "pink/feat"]]
+    assert devbox.calls == [
+        ["sync", "devbox-purple", "--from", "devbox-pink", "-b", "feat"],
+        ["exec", "devbox-purple", "--", "git", "rev-parse", "--verify", "host/pink/feat^{commit}"],
+    ]
+
+
+async def test_import_pins_the_handed_off_commit(env: DevboxEnvironment, devbox: Devbox):
+    # The source kept committing after handing the branch off: deliver what was handed off.
+    devbox.respond(verify("host/pink/feat"), stdout="f" * 40 + "\n")
+    revision = Revision(source="devbox-pink", name="feat", id=FEAT)
+    assert await env.import_revision(RECORD, revision) == "host/pink/feat"
+    assert devbox.calls[-1] == [
+        "exec",
+        "devbox-purple",
+        "--",
+        "git",
+        "update-ref",
+        "refs/remotes/host/pink/feat",
+        FEAT,
+    ]
+
+
+async def test_import_of_a_vanished_commit_raises(env: DevboxEnvironment, devbox: Devbox):
+    devbox.respond(verify("host/pink/feat"), stdout="f" * 40 + "\n")
+    devbox.respond(
+        f"exec git update-ref refs/remotes/host/pink/feat {FEAT}",
+        stderr="fatal: update_ref failed\n",
+        exit=128,
+    )
+    with pytest.raises(EnvironmentError, match=f"{FEAT[:12]}.*devbox-pink"):
+        await env.import_revision(RECORD, Revision(source="devbox-pink", name="feat", id=FEAT))
+
+
+async def test_import_from_the_host(env: DevboxEnvironment, devbox: Devbox):
+    devbox.respond(verify("host/main"), stdout=FEAT + "\n")
+    revision = Revision(source="host", name="main", id=FEAT)
+    assert await env.import_revision(RECORD, revision) == "host/main"
+    assert devbox.calls[0] == ["sync", "devbox-purple", "-b", "main"]
 
 
 async def test_land(env: DevboxEnvironment, devbox: Devbox):
-    revision = Revision(source="devbox-purple", name="feat", id=FEAT, host="purple/feat")
+    revision = Revision(source="devbox-purple", name="feat", id=FEAT)
     assert await env.land(revision, onto="main") == FEAT
     assert devbox.calls == [
         ["land", "devbox-purple", "feat", "--no-sync", "--onto", "main", "--json"]
     ]
 
 
+async def test_land_of_a_host_revision_raises(env: DevboxEnvironment, devbox: Devbox):
+    with pytest.raises(EnvironmentError, match="already on the host"):
+        await env.land(Revision(source="host", name="main", id=FEAT), onto="main")
+    assert devbox.calls == []
+
+
 async def test_land_refusal_raises_with_stderr(env: DevboxEnvironment, devbox: Devbox):
     devbox.respond("land", stderr="devbox: Cannot land in /p: check out other first\n", exit=1)
-    revision = Revision(source="devbox-purple", name="feat", id=FEAT, host="purple/feat")
+    revision = Revision(source="devbox-purple", name="feat", id=FEAT)
     with pytest.raises(EnvironmentError) as excinfo:
         await env.land(revision, onto="other")
     assert str(excinfo.value) == "devbox: Cannot land in /p: check out other first"
@@ -194,7 +242,7 @@ async def test_release(env: DevboxEnvironment, devbox: Devbox):
 async def test_base_reads_the_host_checkout(env: DevboxEnvironment, devbox: Devbox, project: Path):
     git(project, "checkout", "-q", "-b", "trunk")
     head = git(project, "rev-parse", "HEAD")
-    assert await env.base() == Revision(source="host", name="trunk", id=head, host="trunk")
+    assert await env.base() == Revision(source="host", name="trunk", id=head)
     assert devbox.calls == []
 
 

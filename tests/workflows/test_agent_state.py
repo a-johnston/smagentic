@@ -125,8 +125,8 @@ async def test_implement_review_done(harness: Harness, project: Path):
     assert len(produced) == 2
     assert produced[0] == produced[1]
     revision = produced[0]
-    assert revision.host == "fake-1/feat"
-    assert git(project, "rev-parse", revision.host) == revision.id
+    assert (revision.source, revision.name) == ("fake-1", "feat")
+    assert git(project, "branch", "--format=%(refname:short)") == "main"  # Nothing on the host
     assert result.task.step.previous.message == "lgtm"
 
     (implement_prompt,) = prompts(implement)
@@ -144,7 +144,7 @@ async def test_implement_review_done(harness: Harness, project: Path):
 
     # The task stopped: its containers are gone and forgotten.
     assert await harness.store.containers(result.task.task_id) == []
-    assert not any((harness.env.root).glob("fake-*"))
+    assert harness.env.live_instances() == []
 
 
 async def test_agent_that_never_transitions_fails(harness: Harness):
@@ -209,8 +209,9 @@ async def test_review_sends_back_to_same_container(harness: Harness):
 
     final = result.task.latest_produced()
     assert final is not None
-    assert final.host == "fake-1/feat"
-    assert "Document hello" in git(harness.env.project, "log", "-1", "--format=%s", final.id)
+    assert (final.source, final.name) == ("fake-1", "feat")
+    clone = harness.env.root / final.source  # Not on the host: it was never landed
+    assert "Document hello" in git(clone, "log", "-1", "--format=%s", final.id)
 
 
 async def test_shared_role_moves_to_a_state_with_other_transitions(harness: Harness):
@@ -338,9 +339,59 @@ async def test_spawn_and_join(harness: Harness):
     assert "## Child results" in merge_prompt
     child_import = next(r for r in result.task.step.previous.imports)
     assert child_import.name == "fix"
-    assert f"branch `host/{child_import.host}`" in merge_prompt
+    assert f"branch `host/{child_import.source}/fix`" in merge_prompt
     child_records = [e for e in events(harness.scripts["fix"], "new_session")]
     assert len(child_records) == 1
+
+
+async def test_child_from_a_parent_branch_hands_work_box_to_box(harness: Harness, project: Path):
+    harness.script(
+        "dispatch",
+        [
+            {
+                "shell": "git checkout -q -b wip && echo a > a.txt && git add . && git commit -qm wip"
+            },
+            {
+                "call": "spawn_workflow",
+                "args": {"workflow_name": "fixer", "message": "build on it", "branch": "wip"},
+            },
+            transition("merge", "wip", "dispatched"),
+        ],
+    )
+    fix = harness.script(
+        "fix",
+        [
+            {
+                "shell": "git checkout -q -b fix $START && echo b > b.txt && git add . && git commit -qm fix"
+            },
+            transition("done", "fix", "fixed"),
+        ],
+    )
+    merge = harness.script(
+        "merge", [{"shell": "git log --format=%s --branches='host/*/fix'"}, transition("done")]
+    )
+    parent = workflow(
+        {
+            "agent:dispatch": agent_state("implementer", ["merge"]),
+            "agent:merge": agent_state("reviewer", ["done"]),
+            "terminal:done": {},
+        },
+        "parent",
+        "dispatch",
+    )
+    child = workflow(
+        {"agent:fix": agent_state("implementer", ["done"]), "terminal:done": {}}, "fixer", "fix"
+    )
+
+    result = await harness.run(parent, child)
+
+    assert isinstance(result, StopAction), result
+    assert result.task.step.exception is None
+    (fix_prompt,) = prompts(fix)
+    assert "## Start from\n\n`host/fake-1/wip`" in fix_prompt
+    (log,) = events(merge, "shell")
+    assert log["output"].split() == ["fix", "wip", "Update", "README.md"]
+    assert git(project, "branch", "--format=%(refname:short)") == "main"
 
 
 async def test_agent_process_dying_mid_turn_fails_the_step(harness: Harness):

@@ -20,8 +20,13 @@ from tests.fakes.environment import FakeEnvironment
 from tests.fakes.git import commit_file, git
 
 
-def _make_task() -> Task[PendingTaskStep]:
-    return Task.create("test", "").map_step(lambda s: s.next_step("state"))
+def _make_task(
+    produced: Revision | None = None, base: Revision | None = None
+) -> Task[PendingTaskStep]:
+    task = Task.create("test", "", base=base).map_step(lambda s: s.next_step("state"))
+    if produced is not None:
+        task = task.with_step(task.step.finalize("did it", produced=produced).next_step("land"))
+    return task
 
 
 def _roundtrip(action: Action) -> None:
@@ -259,6 +264,15 @@ async def test_land_latest_routes_environment_error(fake_env: FakeEnvironment, p
         result = await _land_state().execute(task)
     assert result.step.state_name == "approve"
     assert "host checkout is on 'elsewhere', not 'main'" in result.step.previous.message
+
+
+async def test_land_latest_refuses_a_child_task(fake_env: FakeEnvironment):
+    # A child started from its parent's branch: its work goes back to the parent, not the host.
+    parent_branch = Revision(source="fake-1", name="wip", id="a" * 40)
+    produced = Revision(source="fake-2", name="fix", id="b" * 40)
+    task = _make_task(produced=produced, base=parent_branch)
+    with pytest.raises(ValueError, match="not a host branch.*parent"):
+        await land_latest(MethodContext(task=task, app=None, environment=fake_env))
 
 
 async def test_land_latest_without_revision():

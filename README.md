@@ -5,9 +5,9 @@ A coordinator for workflows of containerized coding agents.
 A workflow is a state machine. Its agent nodes are sessions of coding harnesses (Claude Code, Pi) running in
 [devbox](../devbox) containers, driven over the [Agent Client Protocol](https://agentclientprotocol.com/). Nodes hand
 work to each other as VCS branches: an agent commits on a branch and calls `transition`. smagentic then checks that the
-working tree is clean and the branch exists, exports the branch to the host checkout, and imports it into the next
-node's container. Agents can spawn child workflows, which run in their own containers. They cannot change their own
-workflow.
+working tree is clean and the branch exists, and delivers it straight into the next node's container. The host checkout
+only changes when work is landed. Agents can spawn child workflows, which run in their own containers and hand their
+branches back to the parent; they don't land. Agents cannot change their own workflow.
 
 Other node types are user states, which pause until someone replies, method states (Python callables, such as landing
 the work onto the host branch) and terminal states.

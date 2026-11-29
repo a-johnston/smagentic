@@ -9,11 +9,11 @@ from smagentic.task import SPAWN_RESULTS_KEY, PendingTaskStep, Revision, SpawnRe
 from smagentic.workflows.fsm import MethodContext, MethodState, StateMachineWorkflow, TerminalState
 from tests.helpers import runner_in_context
 
-BASE = Revision(source="host", name="main", id="0" * 40, host="main")
+BASE = Revision(source="host", name="main", id="0" * 40)
 
 
 def _rev(name: str) -> Revision:
-    return Revision(source=f"fake-{name}", name=name, id=name * 40, host=f"fake-{name}/{name}")
+    return Revision(source=f"fake-{name}", name=name, id=name * 40)
 
 
 class ProducingState(MethodState, key="producing"):

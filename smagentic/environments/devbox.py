@@ -12,8 +12,9 @@ from smagentic.task import Revision
 class DevboxEnvironment(Environment, key="devbox"):
     """Agents run in devbox containers, driven through the devbox CLI.
 
-    Revisions move through the host checkout: `devbox fetch` exports a container's branch as a
-    host branch, `devbox sync` delivers a host branch into a container as `host/<branch>`, and
+    Revisions move container to container: `devbox sync --from` delivers another instance's
+    branch (read from its clone, which outlives the container) as `host/<short-id>/<branch>`,
+    without making a host branch; `devbox sync` delivers a host branch as `host/<branch>`; and
     `devbox land` rebases a container's branch onto a host branch and fast-forwards it.
     """
 
@@ -94,26 +95,31 @@ class DevboxEnvironment(Environment, key="devbox"):
         return out.strip()
 
     async def export(self, record: ContainerRecord, branch: str) -> Revision:
-        ref = f"refs/devbox/{record.instance}/{branch}"
-        fetched = await self._json("fetch", record.instance, "--json")
-        entry = next((e for e in fetched if e["ref"] == ref), None)
-        if entry is None:
-            raise EnvironmentError(f"no branch {branch!r} fetched from {record.instance}")
-        if entry["branch"] is None:
-            raise EnvironmentError(
-                f"{branch!r} in {record.instance} has no commits beyond the host HEAD"
-            )
-        return Revision(
-            source=record.instance, name=branch, id=entry["commit"], host=entry["branch"]
-        )
+        # Nothing to copy yet: an importer reads it from this instance's clone (sync --from).
+        commit = await self.resolve(record, branch)
+        return Revision(source=record.instance, name=branch, id=commit)
 
     async def import_revision(self, record: ContainerRecord, revision: Revision) -> str:
-        if revision.host is None:
-            raise EnvironmentError(f"revision {revision.name!r} has not been exported to the host")
-        await self._run("sync", record.instance, "-b", revision.host)
-        return f"host/{revision.host}"
+        if revision.source == "host":
+            await self._run("sync", record.instance, "-b", revision.name)
+            name = f"host/{revision.name}"
+        else:
+            await self._run("sync", record.instance, "--from", revision.source, "-b", revision.name)
+            name = f"host/{revision.source.removeprefix('devbox-')}/{revision.name}"
+        # Sync delivers the branch's tip now; the source may have moved on since the hand-off.
+        if await self.resolve(record, name) != revision.id:
+            try:
+                await self._exec(record, "git", "update-ref", f"refs/remotes/{name}", revision.id)
+            except EnvironmentError as exc:
+                raise EnvironmentError(
+                    f"commit {revision.id[:12]} of {revision.name!r} from {revision.source} is no"
+                    f" longer available: {exc}"
+                ) from None
+        return name
 
     async def land(self, revision: Revision, onto: str) -> str:
+        if revision.source == "host":
+            raise EnvironmentError(f"{revision.name!r} is already on the host; nothing to land")
         landed = await self._json(
             "land", revision.source, revision.name, "--no-sync", "--onto", onto, "--json"
         )
@@ -140,4 +146,4 @@ class DevboxEnvironment(Environment, key="devbox"):
     async def base(self) -> Revision:
         branch = await self._git("symbolic-ref", "--short", "HEAD")
         commit = await self._git("rev-parse", "HEAD")
-        return Revision(source="host", name=branch, id=commit, host=branch)
+        return Revision(source="host", name=branch, id=commit)

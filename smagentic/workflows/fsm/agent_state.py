@@ -51,8 +51,6 @@ async def _place(node: Placed, revision: Revision) -> str:
                 return revision.name
         except Exception:
             log.debug("Branch %s moved or is gone in %s", revision.name, revision.source)
-    if revision.host is None:
-        raise ValueError(f"Revision {revision.name!r} from {revision.source} was never exported")
     return await node.environment.import_revision(node.record, revision)
 
 

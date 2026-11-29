@@ -1,10 +1,8 @@
 from smagentic.task import Revision, SpawnResult
 from smagentic.workflows.fsm.prompts import render_entry
 
-START = Revision(
-    source="fake-1", name="feat", id="abcdef1234567890" * 2 + "abcdefgh", host="fake-1/feat"
-)
-CHILD = Revision(source="fake-3", name="fix", id="1234567890ab" + "0" * 28, host="fake-3/fix")
+START = Revision(source="fake-1", name="feat", id="abcdef1234567890" * 2 + "abcdefgh")
+CHILD = Revision(source="fake-3", name="fix", id="1234567890ab" + "0" * 28)
 
 
 def _headings(text: str) -> list[str]:

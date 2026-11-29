@@ -32,7 +32,7 @@ def _json(action: Any) -> dict:
 
 def _pending_task():
     task = Task.create("wf", "add hello").map_step(lambda s: s.next_step("implement"))
-    revision = Revision(source="fake-1", name="feat", id="a" * 40, host="fake-1/feat")
+    revision = Revision(source="fake-1", name="feat", id="a" * 40)
     return task.with_step(task.step.finalize("implemented", produced=revision).next_step("approve"))
 
 

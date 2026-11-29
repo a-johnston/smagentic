@@ -53,15 +53,15 @@ async def test_enter_twice_reuses_container_and_session(nodes, store, opener, fa
     assert len(opener.opened) == 1
 
 
-async def test_fresh_gives_new_container_and_session(nodes, opener):
+async def test_fresh_gives_new_container_and_session(nodes, opener, fake_env):
     first = await nodes.enter(KEY, AGENT, fresh=False)
-    old_workdir = Path(first.record.workdir)
+
     second = await nodes.enter(KEY, AGENT, fresh=True)
     assert second.record.instance != first.record.instance
     assert second.new_conversation
     assert len(opener.opened) == 2
     assert not opener.opened[0].alive
-    assert not old_workdir.exists()
+    assert fake_env.released(first.record)
 
 
 async def test_two_roles_two_containers(nodes, store):
@@ -121,7 +121,7 @@ async def test_stopped_container_is_released_when_replaced(store, fake_env, open
     finally:
         await second_nodes.close()
     assert second.record.instance != stopped
-    assert not Path(first.record.workdir).exists()
+    assert fake_env.released(first.record)
 
 
 async def test_dead_session_is_reopened(nodes, opener):
@@ -133,20 +133,20 @@ async def test_dead_session_is_reopened(nodes, opener):
     assert second.new_conversation
 
 
-async def test_harness_change_replaces_container(nodes, store):
+async def test_harness_change_replaces_container(nodes, store, fake_env):
     first = await nodes.enter(KEY, AGENT, fresh=False)
     second = await nodes.enter(KEY, AGENT.model_copy(update={"harness": "claude"}), fresh=False)
     assert second.record.instance != first.record.instance
     assert second.record.harness == "claude"
-    assert not Path(first.record.workdir).exists()
+    assert fake_env.released(first.record)
 
 
-async def test_release_task_releases_only_that_task(nodes, store, opener):
+async def test_release_task_releases_only_that_task(nodes, store, opener, fake_env):
     mine = await nodes.enter(KEY, AGENT, fresh=False)
     other = await nodes.enter(ContainerKey("task-2", "work", "implement"), AGENT, fresh=False)
     await nodes.release_task("task-1")
-    assert not Path(mine.record.workdir).exists()
-    assert Path(other.record.workdir).exists()
+    assert fake_env.released(mine.record)
+    assert not fake_env.released(other.record)
     assert not opener.opened[0].alive
     assert opener.opened[1].alive
 
