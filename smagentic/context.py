@@ -1,22 +1,17 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from smagentic.agents import AgentSpec
 from smagentic.task import Revision, Task
 
 if TYPE_CHECKING:
     from smagentic.environments import Environment
+    from smagentic.nodes import Nodes
     from smagentic.runner import Runner
     from smagentic.store import TaskStore
     from smagentic.workflows import Workflow
-
-
-class Nodes(Protocol):
-    """What the runner needs of the node manager."""
-
-    async def release_task(self, task_id: str) -> None: ...
 
 
 @dataclass

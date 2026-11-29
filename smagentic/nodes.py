@@ -1,0 +1,173 @@
+import asyncio
+import logging
+import secrets
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from smagentic.acp import AcpSession
+from smagentic.agents import AgentSpec
+from smagentic.environments import ContainerKey, Environment
+from smagentic.store import ContainerRecord, TaskStore
+from smagentic.tools import ToolServer
+
+log = logging.getLogger(__name__)
+
+type OpenSession = Callable[..., Awaitable[AcpSession]]
+
+
+@dataclass
+class Node:
+    """A live agent node: its container, its ACP session and the session's tool server."""
+
+    key: ContainerKey
+    record: ContainerRecord
+    environment: Environment
+    session: AcpSession
+    tools: ToolServer
+    new_conversation: bool
+    """Whether the session was opened by this entry (so the agent has no prior context)."""
+
+    async def close(self) -> None:
+        try:
+            await self.session.close()
+        finally:
+            await self.tools.close()
+
+
+class Nodes:
+    """Owns the containers and ACP sessions of agent nodes, keyed by (task, environment, role).
+
+    Container records live in the store, so containers outlive the daemon; sessions and tool
+    servers live only in this process.
+    """
+
+    def __init__(
+        self,
+        store: TaskStore,
+        environments: dict[str, Environment],
+        *,
+        open_session: OpenSession = AcpSession.open,
+    ) -> None:
+        self.store = store
+        self.environments = environments
+        self._open_session = open_session
+        self._live: dict[ContainerKey, Node] = {}
+        self._locks: dict[ContainerKey, asyncio.Lock] = {}
+
+    def _environment(self, name: str) -> Environment:
+        try:
+            return self.environments[name]
+        except KeyError:
+            raise ValueError(f"Unknown environment {name!r}") from None
+
+    async def enter(self, key: ContainerKey, agent: AgentSpec, *, fresh: bool) -> Node:
+        """Get the node for `key`, acquiring a container and opening a session as needed. With
+        `fresh`, any existing container and session for the key are discarded first."""
+        lock = self._locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            environment = self._environment(key.environment)
+            if fresh:
+                await self._discard(key, environment)
+
+            record = await self._container(key, agent, environment)
+
+            live = self._live.get(key)
+            if live is not None and live.record == record and _alive(live.session):
+                live.new_conversation = False
+                return live
+            if live is not None:
+                del self._live[key]
+                await _close_quietly(live)
+
+            node = await self._open(key, agent, environment, record)
+            self._live[key] = node
+            return node
+
+    async def _container(
+        self, key: ContainerKey, agent: AgentSpec, environment: Environment
+    ) -> ContainerRecord:
+        record = await self.store.get_container(*key)
+        if record is not None:
+            if record.harness == agent.harness and await environment.is_alive(record):
+                return record
+            log.info("Replacing container %s for %s", record.instance, key)
+            if record.harness != agent.harness:
+                await _release_quietly(environment, record)
+        record = await environment.acquire(key, agent.harness)
+        await self.store.put_container(record)
+        return record
+
+    async def _open(
+        self,
+        key: ContainerKey,
+        agent: AgentSpec,
+        environment: Environment,
+        record: ContainerRecord,
+    ) -> Node:
+        host = await environment.host_address()
+        token = secrets.token_urlsafe(32)
+        tools = ToolServer(bind_host=host, token=token)
+        await tools.start()
+        try:
+            session = await self._open_session(
+                environment.acp_command(record),
+                cwd=record.workdir,
+                mcp_url=tools.url(host),
+                token=token,
+                model=agent.model,
+                effort=agent.effort,
+            )
+        except BaseException:
+            await tools.close()
+            raise
+        return Node(
+            key=key,
+            record=record,
+            environment=environment,
+            session=session,
+            tools=tools,
+            new_conversation=True,
+        )
+
+    async def _discard(self, key: ContainerKey, environment: Environment) -> None:
+        if (live := self._live.pop(key, None)) is not None:
+            await _close_quietly(live)
+        if (record := await self.store.get_container(*key)) is not None:
+            await _release_quietly(environment, record)
+
+    async def release_task(self, task_id: str) -> None:
+        """Close the task's sessions and tool servers and release its containers."""
+        for key in [k for k in self._live if k.task_id == task_id]:
+            await _close_quietly(self._live.pop(key))
+            self._locks.pop(key, None)
+        for record in await self.store.containers(task_id):
+            environment = self.environments.get(record.environment)
+            if environment is None:
+                log.warning("No environment %r to release %s", record.environment, record.instance)
+                continue
+            await _release_quietly(environment, record)
+
+    async def close(self) -> None:
+        """Close every session and tool server. Containers are kept for the next daemon."""
+        live, self._live = self._live, {}
+        for node in live.values():
+            await _close_quietly(node)
+
+
+def _alive(session: Any) -> bool:
+    return getattr(session, "alive", True)
+
+
+async def _close_quietly(node: Node) -> None:
+    try:
+        await node.close()
+    except Exception:
+        log.exception("Error closing node %s", node.key)
+
+
+async def _release_quietly(environment: Environment, record: ContainerRecord) -> None:
+    try:
+        await environment.release(record)
+    except Exception:
+        log.exception("Error releasing container %s", record.instance)
