@@ -1,16 +1,12 @@
-import dataclasses
 import importlib
 import json
-import re
 import tomllib
-from collections.abc import Callable
 from pathlib import Path
 from traceback import format_exception
 from typing import Any, overload
 from uuid import uuid4
 
 import yaml
-from pydantic import BaseModel
 
 
 @overload
@@ -47,13 +43,6 @@ def format_exc(exc: BaseException | None) -> str | None:
     return "\n".join(format_exception(exc, limit=5)) if exc else None
 
 
-def partition[T](items: list[T], cond: Callable[[T], bool]) -> tuple[list[T], list[T]]:
-    pos, neg = [], []
-    for item in items:
-        (pos if cond(item) else neg).append(item)
-    return pos, neg
-
-
 def uuid_str() -> str:
     return str(uuid4())
 
@@ -66,29 +55,9 @@ def merge(a: Any, b: Any) -> dict | list | None:
     return None
 
 
-class _ExtendedJSONEncoder(json.JSONEncoder):
-    def default(self, o: Any):
-        if dataclasses.is_dataclass(o):
-            return dataclasses.asdict(o)
-        if isinstance(o, BaseModel):
-            return o.model_dump_json()
-        return super().default(o)
-
-
-def to_json_str(value: Any) -> str:
-    if isinstance(value, str):
-        return value
-    return json.dumps(value, cls=_ExtendedJSONEncoder)
-
-
-def to_snake(s: str) -> str:
-    """Converts a pascal or camel case string into snake case."""
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", s).lower()
-
-
 def load_file(f: Path) -> Any:
     with f.open("rb") as fp:
-        if f.name.endswith(".yaml"):
+        if f.name.endswith((".yaml", ".yml")):
             return yaml.safe_load(fp)
         if f.name.endswith(".toml"):
             return tomllib.load(fp)
