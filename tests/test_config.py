@@ -99,6 +99,20 @@ def test_project_expands_user(tmp_path):
     assert config.environments["work"].project == Path("~/code/x").expanduser()
 
 
+def test_project_expands_environment_variables(tmp_path, monkeypatch):
+    monkeypatch.setenv("SMAGENTIC_TEST_PROJECT", str(tmp_path / "p"))
+    data = _config(tmp_path, environments={"stub:work": {"project": "${SMAGENTIC_TEST_PROJECT}/x"}})
+    config = Config.load(_write(tmp_path / "c.yaml", data))
+    assert config.environments["work"].project == tmp_path / "p" / "x"
+
+
+def test_project_with_unset_variable_fails(tmp_path, monkeypatch):
+    monkeypatch.delenv("SMAGENTIC_TEST_UNSET", raising=False)
+    data = _config(tmp_path, environments={"stub:work": {"project": "$SMAGENTIC_TEST_UNSET/x"}})
+    with pytest.raises(ValueError, match="SMAGENTIC_TEST_UNSET"):
+        Config.load(_write(tmp_path / "c.yaml", data))
+
+
 def test_includes_merge(tmp_path):
     data = _config(tmp_path)
     agents = data.pop("agents")

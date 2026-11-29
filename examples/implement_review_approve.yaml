@@ -1,0 +1,55 @@
+# Implement → review → approve → land, with each agent in its own devbox container.
+#
+#   PROJECT=~/code/myproject smagentic host examples/implement_review_approve.yaml
+#   smagentic run implement_review_approve "Add a hello() function to hello.py" --follow
+#   smagentic reply <task-id> --transition land
+#
+# PROJECT is the host checkout. Work lands onto the branch it had checked out when the task
+# was submitted, so keep that branch checked out (and the checkout clean) until landing.
+
+agents:
+  implementer:
+    harness: pi
+    model: openai/gpt-6.2-sol
+    effort: high
+  reviewer:
+    harness: claude
+    model: opus # Opus 5.5
+    effort: high
+
+environments:
+  devbox:work:
+    project: ${PROJECT}
+
+workflows:
+  state_machine:implement_review_approve:
+    description: An implementer and a reviewer iterate until a person approves; then it lands.
+    initial_state: implement
+    states:
+      agent:implement:
+        agent: implementer
+        environment: work
+        transitions: [review]
+        prompt: |
+          Implement the task. Work on a new branch, add or update tests where it makes sense,
+          and run them. Then transition to review, saying what you changed and how you tested it.
+          If you were sent back from review, address the reviewer's comments on the same branch.
+      agent:review:
+        agent: reviewer
+        environment: work
+        transitions: [implement, approve]
+        prompt: |
+          Review the branch you start from against the task. Check that it is correct, tested
+          and no bigger than it needs to be. Don't change it yourself. If it needs changes,
+          transition to implement with specific comments. If it is ready, transition to approve
+          with the same branch and a short summary for the person approving it.
+      user:approve:
+        prompt: Land the reviewed work, or send it back to the implementer?
+        transitions: [land, implement]
+      method:land:
+        fn: smagentic.workflows.fsm.land.land_latest
+        environment: work
+        to_state: done
+        error_state: approve
+      terminal:done:
+        prompt: Landed.

@@ -1,3 +1,5 @@
+import os
+import re
 from abc import abstractmethod
 from pathlib import Path
 from typing import NamedTuple
@@ -31,7 +33,11 @@ class Environment(NamedMagicModel, abstract=True):
     @field_validator("project", mode="after")
     @classmethod
     def _expand_project(cls, value: Path) -> Path:
-        return value.expanduser()
+        """Expand `~` and `$VAR`/`${VAR}`; a variable that is not set is an error."""
+        expanded = os.path.expandvars(str(value))
+        if unset := re.findall(r"\$\{?(\w+)", expanded):
+            raise ValueError(f"project {str(value)!r} uses unset environment variables: {unset}")
+        return Path(expanded).expanduser()
 
     @abstractmethod
     async def acquire(self, key: ContainerKey, harness: str) -> ContainerRecord:
