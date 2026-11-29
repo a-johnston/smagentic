@@ -87,7 +87,7 @@ class FinalizedTaskStep(TaskStep):
 
 
 class InitialTaskStep(FinalizedTaskStep):
-    state_name: Literal[""] = Field(default="")
+    state_name: Literal[""] = Field(default="")  # ty: ignore[incompatible-mutable-override]
 
 
 class Task[T: TaskStep](MagicModel):
