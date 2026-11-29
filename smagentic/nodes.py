@@ -9,11 +9,13 @@ from smagentic.acp import AcpSession
 from smagentic.agents import AgentSpec
 from smagentic.environments import ContainerKey, Environment
 from smagentic.store import ContainerRecord, TaskStore
-from smagentic.tools import ToolServer
+from smagentic.tools import Tool, ToolServer
 
 log = logging.getLogger(__name__)
 
 type OpenSession = Callable[..., Awaitable[AcpSession]]
+type ToolsFor = Callable[[Environment, ContainerRecord], Awaitable[list[Tool]]]
+"""Builds a node's tools once its container is known, before any session is opened."""
 
 
 @dataclass
@@ -61,9 +63,20 @@ class Nodes:
         except KeyError:
             raise ValueError(f"Unknown environment {name!r}") from None
 
-    async def enter(self, key: ContainerKey, agent: AgentSpec, *, fresh: bool) -> Node:
+    async def enter(
+        self,
+        key: ContainerKey,
+        agent: AgentSpec,
+        *,
+        fresh: bool,
+        tools: ToolsFor | None = None,
+    ) -> Node:
         """Get the node for `key`, acquiring a container and opening a session as needed. With
-        `fresh`, any existing container and session for the key are discarded first."""
+        `fresh`, any existing container and session for the key are discarded first.
+
+        `tools` builds the tools to serve the agent. They're in place before a new session
+        opens, because harnesses read their MCP tool list only when a session starts.
+        """
         lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
             environment = self._environment(key.environment)
@@ -71,16 +84,18 @@ class Nodes:
                 await self._discard(key, environment)
 
             record = await self._container(key, agent, environment)
+            tool_list = await tools(environment, record) if tools is not None else []
 
             live = self._live.get(key)
             if live is not None and live.record == record and _alive(live.session):
+                live.tools.set_tools(tool_list)
                 live.new_conversation = False
                 return live
             if live is not None:
                 del self._live[key]
                 await _close_quietly(live)
 
-            node = await self._open(key, agent, environment, record)
+            node = await self._open(key, agent, environment, record, tool_list)
             self._live[key] = node
             return node
 
@@ -104,10 +119,12 @@ class Nodes:
         agent: AgentSpec,
         environment: Environment,
         record: ContainerRecord,
+        tool_list: list[Tool],
     ) -> Node:
         host = await environment.host_address()
         token = secrets.token_urlsafe(32)
         tools = ToolServer(bind_host=host, token=token)
+        tools.set_tools(tool_list)
         await tools.start()
         try:
             session = await self._open_session(

@@ -2,13 +2,24 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from smagentic.task import Revision
 from smagentic.tools import Tool
 
 if TYPE_CHECKING:
-    from smagentic.nodes import Node
+    from smagentic.environments import Environment
+    from smagentic.store import ContainerRecord
+
+
+class Placed(Protocol):
+    """Where an agent works: its container and the environment that manages it."""
+
+    @property
+    def environment(self) -> Environment: ...
+
+    @property
+    def record(self) -> ContainerRecord: ...
 
 
 @dataclass
@@ -27,7 +38,7 @@ class TransitionCall:
 
 def make_transition_tool(
     states: list[str],
-    node: Node,
+    node: Placed,
     start: Revision | None,
     start_name: str | None,
 ) -> Tool:

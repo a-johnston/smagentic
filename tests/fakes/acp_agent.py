@@ -4,7 +4,9 @@ The script is a JSON list of turns, one per prompt; each turn is a list of actio
 
 - {"say": text}: send an agent_message_chunk
 - {"call": tool, "args": {...}, "token": optional override}: call a tool on the MCP server given
-  in session/new's mcpServers, using its URL and headers (or the overridden bearer token). The
+  in session/new's mcpServers, using its URL and headers (or the overridden bearer token). As
+  with real harnesses, the tool list is read once at session/new, and a tool that wasn't listed
+  then can't be called (the call is logged as an error). The
   string "$START" in args (or in a shell command) is replaced with the branch named under the
   latest prompt's "## Start from" heading.
 - {"shell": cmd}: run a shell command in the session's cwd
@@ -18,11 +20,13 @@ Everything received is appended to `<script>.log.json` as a list of events.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
 import subprocess
 import sys
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any, cast
 
@@ -73,6 +77,7 @@ class Session:
         self.mode = MODES[0]
         self.config = {key: values[0] for key, (_, _, values) in OPTIONS.items()}
         self.start = ""
+        self.tools: list[str] = []
 
     def config_options(self) -> list[SessionConfigOptionSelect]:
         return [
@@ -119,6 +124,8 @@ class ScriptedAgent:
     async def new_session(self, cwd: str, mcp_servers=None, **_):
         session_id = f"session-{len(self.sessions) + 1}"
         session = self.sessions[session_id] = Session(cwd, list(mcp_servers or []))
+        # Like Claude Code and Pi: the MCP tool list is read once, when the session starts.
+        session.tools = await self._list_tools(session)
         self.log.add(
             "new_session",
             session_id=session_id,
@@ -126,6 +133,7 @@ class ScriptedAgent:
             mcp_servers=[
                 s.model_dump(by_alias=True, exclude_none=True) for s in session.mcp_servers
             ],
+            tools=session.tools,
         )
         return NewSessionResponse(
             session_id=session_id,
@@ -203,26 +211,47 @@ class ScriptedAgent:
         else:
             raise ValueError(f"unknown action {action}")
 
-    async def _call(self, session: Session, tool: str, args: dict, token: str | None) -> None:
-        # Imported here: the MCP client is slow to import and most scripts never call a tool.
-        import httpx2
-        from mcp.client import Client
-        from mcp.client.streamable_http import streamable_http_client
-
-        server = next(s for s in session.mcp_servers if isinstance(s, HttpMcpServer))
-        headers = {h.name: h.value for h in server.headers}
-        if token is not None:
-            headers["Authorization"] = f"Bearer {token}"
+    async def _list_tools(self, session: Session) -> list[str]:
+        server = next((s for s in session.mcp_servers if isinstance(s, HttpMcpServer)), None)
+        if server is None:
+            return []
         try:
-            async with (
-                httpx2.AsyncClient(headers=headers) as http,
-                Client(streamable_http_client(server.url, http_client=http)) as client,
-            ):
+            async with _mcp_client(server, None) as client:
+                return [tool.name for tool in (await client.list_tools()).tools]
+        except Exception as exc:
+            self.log.add("list_tools", error=_describe(exc))
+            return []
+
+    async def _call(self, session: Session, tool: str, args: dict, token: str | None) -> None:
+        if tool not in session.tools:
+            text = f"no tool {tool!r} in this session; tools: {session.tools}"
+            self.log.add("call", tool=tool, args=args, is_error=True, text=text)
+            return
+        server = next(s for s in session.mcp_servers if isinstance(s, HttpMcpServer))
+        try:
+            async with _mcp_client(server, token) as client:
                 result = await client.call_tool(tool, args)
             text = "".join(getattr(c, "text", "") for c in result.content)
             self.log.add("call", tool=tool, args=args, is_error=result.is_error, text=text)
         except Exception as exc:
             self.log.add("call", tool=tool, args=args, is_error=True, text=_describe(exc))
+
+
+@contextlib.asynccontextmanager
+async def _mcp_client(server: HttpMcpServer, token: str | None) -> AsyncGenerator[Any]:
+    # Imported here: the MCP client is slow to import and most scripts never use it.
+    import httpx2
+    from mcp.client import Client
+    from mcp.client.streamable_http import streamable_http_client
+
+    headers = {h.name: h.value for h in server.headers}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    async with (
+        httpx2.AsyncClient(headers=headers) as http,
+        Client(streamable_http_client(server.url, http_client=http)) as client,
+    ):
+        yield client
 
 
 def _describe(exc: BaseException) -> str:

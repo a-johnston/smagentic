@@ -1,9 +1,11 @@
 import logging
+from dataclasses import dataclass
 from typing import ClassVar
 
 from smagentic.context import get_app_context
-from smagentic.environments import ContainerKey
+from smagentic.environments import ContainerKey, Environment
 from smagentic.nodes import Node
+from smagentic.store import ContainerRecord
 from smagentic.task import (
     SPAWN_RESULTS_KEY,
     PendingTaskStep,
@@ -12,7 +14,13 @@ from smagentic.task import (
     Task,
     TaskStep,
 )
-from smagentic.workflows.fsm.control import TransitionCall, make_spawn_tool, make_transition_tool
+from smagentic.tools import Tool
+from smagentic.workflows.fsm.control import (
+    Placed,
+    TransitionCall,
+    make_spawn_tool,
+    make_transition_tool,
+)
 from smagentic.workflows.fsm.prompts import render_entry
 from smagentic.workflows.fsm.states import State
 
@@ -28,7 +36,13 @@ def _task_message(task: Task) -> str:
     return getattr(step, "message", "")
 
 
-async def _place(node: Node, revision: Revision) -> str:
+@dataclass
+class _Placed:
+    environment: Environment
+    record: ContainerRecord
+
+
+async def _place(node: Placed, revision: Revision) -> str:
     """Make `revision` available in the node's container; return the name it has there."""
     if revision.source == node.record.instance:
         try:
@@ -66,24 +80,32 @@ class AgentState(State):
             raise ValueError(f"Unknown agent {self.agent!r}")
         step = task.step
         key = ContainerKey(task.task_id, self.environment, self.role or step.state_name)
-        node = await app.nodes.enter(key, app.agents[self.agent], fresh=self.fresh)
+        start_name: str | None = None
+        imports: list[tuple[str, Revision]] = []
 
-        start_name = await _place(node, step.start) if step.start is not None else None
-        imports = [(await _place(node, revision), revision) for revision in step.imports]
+        async def tools(environment: Environment, record: ContainerRecord) -> list[Tool]:
+            # Runs before the session opens: harnesses only list tools when a session starts.
+            nonlocal start_name, imports
+            placed = _Placed(environment, record)
+            if step.start is not None:
+                start_name = await _place(placed, step.start)
+            imports = [(await _place(placed, revision), revision) for revision in step.imports]
 
-        async def spawn(workflow_name: str, message: str, branch: str | None) -> str:
-            base = step.start
-            if branch is not None:
-                base = await node.environment.export(node.record, branch)
-            child_id = await app.run_workflow(workflow_name, message, parent_task=task, base=base)
-            return f"Spawned workflow {workflow_name!r} as task {child_id}"
+            async def spawn(workflow_name: str, message: str, branch: str | None) -> str:
+                base = step.start
+                if branch is not None:
+                    base = await environment.export(record, branch)
+                child_id = await app.run_workflow(
+                    workflow_name, message, parent_task=task, base=base
+                )
+                return f"Spawned workflow {workflow_name!r} as task {child_id}"
 
-        node.tools.set_tools(
-            [
-                make_transition_tool(self.transitions, node, step.start, start_name),
+            return [
+                make_transition_tool(self.transitions, placed, step.start, start_name),
                 make_spawn_tool(spawn),
             ]
-        )
+
+        node = await app.nodes.enter(key, app.agents[self.agent], fresh=self.fresh, tools=tools)
         node.tools.take_exits()  # Drop anything left over from an earlier entry.
 
         spawn_results: dict[str, SpawnResult] = {}
