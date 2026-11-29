@@ -1,14 +1,22 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, Self
 
 from smagentic.agents import AgentSpec
+from smagentic.task import Revision, Task
 
 if TYPE_CHECKING:
     from smagentic.environments import Environment
+    from smagentic.runner import Runner
     from smagentic.store import TaskStore
     from smagentic.workflows import Workflow
+
+
+class Nodes(Protocol):
+    """What the runner needs of the node manager."""
+
+    async def release_task(self, task_id: str) -> None: ...
 
 
 @dataclass
@@ -17,9 +25,73 @@ class AppContext:
 
     workflows: dict[str, Workflow]
     store: TaskStore
-    runner: Any
+    runner: Runner
     agents: dict[str, AgentSpec] = field(default_factory=dict)
     environments: dict[str, Environment] = field(default_factory=dict)
+    nodes: Nodes | None = None
+
+    async def run_workflow(
+        self,
+        workflow_name: str,
+        message: str,
+        *,
+        parent_task: Task | None,
+        base: Revision | None,
+        context: dict[str, Any] | None = None,
+    ) -> str:
+        """Submit a run of the named workflow and return its task id. With a `parent_task`, the
+        new task is its child: it records the parent's id, and the parent's next step waits for it.
+
+        Args:
+            workflow_name: Name of the workflow to run.
+            message: Input message for the workflow.
+            parent_task: The task spawning this one, if any.
+            base: The revision the new task starts from (and lands onto).
+            context: Optional context for the new task.
+        """
+        workflow = self.workflows.get(workflow_name)
+        if workflow is None:
+            available = sorted(self.workflows)
+            raise ValueError(f"Unknown workflow {workflow_name!r}, available: {available}")
+        task_id = await self.runner.submit_new(
+            workflow=workflow,
+            message=message,
+            context=context,
+            base=base,
+            parent_task_id=parent_task.task_id if parent_task else None,
+        )
+        if parent_task is not None:
+            parent_task.step.spawned_task_ids.append(task_id)
+        return task_id
+
+    def with_workflow(self, workflow: Workflow) -> Self:
+        if workflow.name in self.workflows:
+            raise KeyError(f"Workflow name {workflow.name} already registered")
+        self.workflows[workflow.name] = workflow
+        return self
+
+    @classmethod
+    def create(
+        cls,
+        *workflows: Workflow,
+        runner: Runner | None = None,
+        store: TaskStore | None = None,
+        agents: dict[str, AgentSpec] | None = None,
+        environments: dict[str, Environment] | None = None,
+        nodes: Nodes | None = None,
+    ) -> Self:
+        """Helper to create an AppContext. By default, uses MemoryTaskStore and Runner."""
+        from smagentic.runner import Runner
+        from smagentic.store import MemoryTaskStore
+
+        return cls(
+            workflows={wf.name: wf for wf in workflows},
+            runner=runner or Runner(),
+            store=store or MemoryTaskStore(),
+            agents=agents or {},
+            environments=environments or {},
+            nodes=nodes,
+        )
 
 
 _app_context: AppContext | None = None
