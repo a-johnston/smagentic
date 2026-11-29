@@ -1,6 +1,6 @@
 import importlib
 from pathlib import Path
-from typing import Annotated, Any, Self
+from typing import Annotated, Self
 
 from pydantic import Field, field_validator
 from pydantic_magic import MagicModel
@@ -61,35 +61,9 @@ class Config(MagicModel):
         """Check that states name known agents and environments, that states sharing a role share
         an agent and environment, and that every environment uses the same host project."""
         for workflow in self.workflows.values():
-            roles: dict[str, tuple[str, str | None]] = {}
-            for state_name, state in _states(workflow).items():
-                where = f"workflow {workflow.name!r} state {state_name!r}"
-                agent = getattr(state, "agent", None)
-                environment = getattr(state, "environment", None)
-                if agent is not None and agent not in self.agents:
-                    raise ValueError(
-                        f"{where}: unknown agent {agent!r}; known: {sorted(self.agents)}"
-                    )
-                if environment is not None and environment not in self.environments:
-                    raise ValueError(
-                        f"{where}: unknown environment {environment!r};"
-                        f" known: {sorted(self.environments)}"
-                    )
-                if agent is None:
-                    continue
-                role = getattr(state, "role", None) or state_name
-                if roles.setdefault(role, (agent, environment)) != (agent, environment):
-                    raise ValueError(
-                        f"workflow {workflow.name!r}: role {role!r} is shared by states with"
-                        " different agents or environments"
-                    )
+            workflow.check_references(self.agents, self.environments)
         projects = {env.project.resolve() for env in self.environments.values()}
         if len(projects) > 1:
             raise ValueError(
                 f"one project per config: environments use {sorted(map(str, projects))}"
             )
-
-
-def _states(workflow: Workflow) -> dict[str, Any]:
-    states = getattr(workflow, "states", None)
-    return states if isinstance(states, dict) else {}

@@ -1,9 +1,11 @@
 import logging
+from collections.abc import Collection
 from typing import Annotated, Any
 
 from smagentic.actions import Action, NextAction, PendingAction, StopAction
 from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep, Task
-from smagentic.workflows.fsm.states import State, UserState
+from smagentic.workflows.fsm.agent_state import AgentState
+from smagentic.workflows.fsm.states import MethodState, State, UserState
 from smagentic.workflows.workflow import Workflow
 
 log = logging.getLogger(__name__)
@@ -53,3 +55,52 @@ class StateMachineWorkflow(Workflow):
         if isinstance(state, UserState) and not task.step.dependencies:
             return PendingAction(task=task, prompt=state.prompt, transitions=state.transitions)
         return NextAction(task=task)
+
+    def apply_reply(
+        self, task: Task[PendingTaskStep], transition: str | None, message: str
+    ) -> Task[PendingTaskStep]:
+        state = self.states.get(task.step.state_name)
+        if not isinstance(state, UserState):
+            raise ValueError(f"State {task.step.state_name!r} is not a user state")
+        if transition is None:
+            if len(state.transitions) != 1:
+                raise ValueError(f"Choose a transition: {', '.join(state.transitions)}")
+            transition = state.transitions[0]
+        return state.apply_user_input(task, transition, message)
+
+    def _environments_by_state(self) -> list[tuple[str, str]]:
+        """(state, environment) for every state that names one, the initial state first."""
+        ordered = sorted(self.states.items(), key=lambda item: item[0] != self.initial_state)
+        return [
+            (name, state.environment)
+            for name, state in ordered
+            if isinstance(state, AgentState | MethodState) and state.environment is not None
+        ]
+
+    def environment_names(self) -> list[str]:
+        return list(dict.fromkeys(env for _, env in self._environments_by_state()))
+
+    def check_references(self, agents: Collection[str], environments: Collection[str]) -> None:
+        """States must name known agents and environments, and states sharing a role (and so a
+        container and conversation) must share an agent and environment."""
+        roles: dict[str, tuple[str, str]] = {}
+        for state_name, state in self.states.items():
+            where = f"workflow {self.name!r} state {state_name!r}"
+            if isinstance(state, AgentState) and state.agent not in agents:
+                raise ValueError(f"{where}: unknown agent {state.agent!r}; known: {sorted(agents)}")
+            environment = state.environment if isinstance(state, AgentState | MethodState) else None
+            if environment is not None and environment not in environments:
+                raise ValueError(
+                    f"{where}: unknown environment {environment!r}; known: {sorted(environments)}"
+                )
+            if not isinstance(state, AgentState):
+                continue
+            role = state.role or state_name
+            if roles.setdefault(role, (state.agent, state.environment)) != (
+                state.agent,
+                state.environment,
+            ):
+                raise ValueError(
+                    f"workflow {self.name!r}: role {role!r} is shared by states with"
+                    " different agents or environments"
+                )

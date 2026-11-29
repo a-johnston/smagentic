@@ -491,3 +491,37 @@ def test_implement_approve_land_through_the_daemon(tmp_path: Path, project: Path
     assert git(project, "show", "main:hello.py").startswith("def hello():")
     assert "Implement the task." in events(implement, "prompt")[0]["text"]
     assert json.loads((tmp_path / "scripts" / "implement.json").read_text())
+
+
+class GateWorkflow(Workflow, key="gate"):
+    """Not a state machine: waits for one reply, then stops with it."""
+
+    def process_initial_step(self, step):
+        return step.next_step("gate")
+
+    def submitted_action(self, task):
+        if task.step.state_name == "gate":
+            return PendingAction(task=task, prompt="Reply?", transitions=["end"])
+        return NextAction(task=task)
+
+    async def process_step(self, task):
+        return StopAction(task=task.with_step(task.step.finalize(task.step.previous.message)))
+
+    def apply_reply(self, task, transition, message):
+        if transition not in (None, "end"):
+            raise ValueError(f"no transition {transition!r}")
+        return task.with_step(task.step.finalize(message).next_step("end"))
+
+
+def test_reply_goes_through_the_workflow_interface(tmp_path: Path):
+    config = _write_config(tmp_path / "cfg.yaml", {"workflows": {"gate:gatewf": {}}})
+    with TestClient(create_app([config])) as client:
+        task = Task.create(workflow_name="gatewf", message="go")
+        _submit_task(client, task)
+        _poll(client, task.task_id, PendingAction)
+        bad = client.post(f"/tasks/{task.task_id}/reply", json={"transition": "x"})
+        assert bad.status_code == 400
+        resp = client.post(f"/tasks/{task.task_id}/reply", json={"message": "hi"})
+        assert resp.status_code == 200, resp.text
+        action = _poll(client, task.task_id, StopAction)
+    assert action.task.step.message == "hi"

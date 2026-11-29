@@ -10,7 +10,6 @@ from smagentic.environments import Environment
 from smagentic.store import ContainerRecord, status_from_action
 from smagentic.task import FinalizedTaskStep, InitialTaskStep, PendingTaskStep, Task
 from smagentic.workflows import Workflow
-from smagentic.workflows.fsm import UserState
 
 router = APIRouter()
 
@@ -58,14 +57,10 @@ def _continues_existing_task(existing: Task, new: Task) -> bool:
 
 
 def _workflow_environment(workflow: Workflow, ctx: AppContext) -> Environment | None:
-    """The environment a new task's base comes from: that of its first state that names one.
-    Every environment in a config shares one host project, so any of them would do."""
-    states: dict[str, Any] = getattr(workflow, "states", None) or {}
-    initial = getattr(workflow, "initial_state", None)
-    ordered = sorted(states.items(), key=lambda item: item[0] != initial)
-    for _, state in ordered:
-        name = getattr(state, "environment", None)
-        if isinstance(name, str) and name in ctx.environments:
+    """The environment a new task's base comes from: the workflow's first. Every environment
+    in a config shares one host project, so any of them would do."""
+    for name in workflow.environment_names():
+        if name in ctx.environments:
             return ctx.environments[name]
     return None
 
@@ -145,21 +140,12 @@ async def reply(task_id: str, args: ReplyArgs, ctx: ConfiguredAppContext) -> dic
         status = status_from_action(action)
         raise HTTPException(status_code=409, detail=f"Task {task_id!r} is not pending ({status})")
     workflow = ctx.workflows.get(action.task.workflow_name)
-    states: dict[str, Any] = getattr(workflow, "states", None) or {}
-    state = states.get(action.task.step.state_name)
-    if not isinstance(state, UserState):
+    if workflow is None:
         raise HTTPException(
-            status_code=409, detail=f"State {action.task.step.state_name!r} is not a user state"
+            status_code=409, detail=f"Unknown workflow {action.task.workflow_name!r}"
         )
-    transition = args.transition
-    if transition is None:
-        if len(state.transitions) != 1:
-            raise HTTPException(
-                status_code=400, detail=f"Choose a transition: {', '.join(state.transitions)}"
-            )
-        transition = state.transitions[0]
     try:
-        task = state.apply_user_input(action.task, transition, args.message)
+        task = workflow.apply_reply(action.task, args.transition, args.message)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     await ctx.runner.submit(task)
