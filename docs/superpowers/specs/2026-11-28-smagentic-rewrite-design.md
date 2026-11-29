@@ -43,6 +43,8 @@ This does not exercise everything in the design (for example spawning), but thos
 - Fork/join sub-workflows: a node spawns children, and the next step waits until all of them finish.
 - A long-lived daemon that owns tasks, the store and the ACP processes, plus a short-lived CLI client.
 - Model and effort chosen per agent node.
+- **Healing a failed run** (kept from the old design; not needed for the MVP, but the design must not rule it out):
+  fix the config and resume a task from its last good step (see Healing).
 
 ## Non-goals (v1)
 
@@ -213,8 +215,10 @@ agent:implement:
   - Values match an option's value id first, then its display name.
   - A value the harness doesn't offer fails the step with the available values listed. It never falls back silently.
   - If an agent sets `model` or `effort` but the harness lists no option of that category, the step fails the same way.
-- **Permission requests** from the agent (`session/request_permission`) are allowed automatically and logged. The
-  container is the boundary, and devbox runs harnesses without permission prompts.
+- **Permissions**: the container is the boundary, so agents run without permission prompts. Pi has none. Claude's
+  adapter manages its own permission mode (it ignores devbox's `--dangerously-skip-permissions`), so when a session
+  opens smagentic selects bypass mode, through the `mode` config option or `session/set_mode` (`bypassPermissions`).
+  If an adapter still sends `session/request_permission`, it is allowed. No record is kept.
 - **ACP client capabilities**: never advertise `fs` or `terminal`. Those handlers would run on the host. Remove
   `AcpClient`'s host-side implementations.
 
@@ -264,6 +268,26 @@ server is bound to the environment's host address and requires a **per-session b
 - **Daemon restart**: tasks resume from the store. Running steps are queued again. Agent nodes are entered again in
   their existing containers, with the working tree intact, but start a **new** ACP conversation that is re-sent the
   step's prompt and incoming message. Resuming the old conversation (ACP `session/load`) is a later improvement.
+
+### Healing (after the MVP; the design keeps it possible)
+
+A run that fails can be fixed and resumed instead of started over. For example, a node reached late has a `model`
+the harness doesn't offer. Today's server already accepts a submitted task whose step chain continues the stored one
+(`_continues_existing_task`). The rewrite keeps this:
+
+- The daemon can load an updated config: changed workflows, agents and environments.
+- A task can be resubmitted from a chosen finalized step, by default the last good one before the failure. The
+  next pending step is built from that step under the new config. The chain before it, and its recorded revisions,
+  are kept.
+- Containers and sessions follow the container key. If a role's agent still uses the same harness and environment,
+  its container (and, for persistent nodes, its conversation) is reused, and changed model or effort is applied
+  through config options when the node is next entered. If the harness or environment changed, the role gets a new
+  container that starts from the step's recorded refs.
+- The checks that run on a new submission (allowed transitions, known states, role consistency) run against the new
+  config before the task resumes.
+
+For the MVP, it's enough that nothing prevents this: steps stay self-describing, revisions are recorded on steps,
+and the container registry is keyed so that it can be looked up again.
 
 ### Tools (placement)
 
