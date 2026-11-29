@@ -15,12 +15,10 @@ from smagentic.context import (
     use_app_context,
 )
 from smagentic.queue import MemoryStateQueue, StateQueue
-from smagentic.task import PendingTaskStep, Revision, SpawnResult, Task
+from smagentic.task import SPAWN_RESULTS_KEY, PendingTaskStep, Revision, SpawnResult, Task
 from smagentic.workflows import Workflow
 
 log = logging.getLogger(__name__)
-
-SPAWN_RESULTS_KEY = "__spawn_results__"
 
 
 def _apply_spawn_results(task: Task[PendingTaskStep], results: dict[str, SpawnResult]) -> None:

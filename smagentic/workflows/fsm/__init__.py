@@ -1,3 +1,4 @@
+from smagentic.workflows.fsm.agent_state import AgentState
 from smagentic.workflows.fsm.fsm import StateMachineWorkflow
 from smagentic.workflows.fsm.states import (
     MethodContext,
@@ -8,6 +9,7 @@ from smagentic.workflows.fsm.states import (
 )
 
 __all__ = [
+    "AgentState",
     "MethodContext",
     "MethodState",
     "State",

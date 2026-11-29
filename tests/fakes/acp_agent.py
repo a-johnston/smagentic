@@ -4,7 +4,9 @@ The script is a JSON list of turns, one per prompt; each turn is a list of actio
 
 - {"say": text}: send an agent_message_chunk
 - {"call": tool, "args": {...}, "token": optional override}: call a tool on the MCP server given
-  in session/new's mcpServers, using its URL and headers (or the overridden bearer token)
+  in session/new's mcpServers, using its URL and headers (or the overridden bearer token). The
+  string "$START" in args (or in a shell command) is replaced with the branch named under the
+  latest prompt's "## Start from" heading.
 - {"shell": cmd}: run a shell command in the session's cwd
 - {"permission": title}: ask the client for permission
 - {"exit": code}: exit the process immediately
@@ -18,6 +20,7 @@ Everything received is appended to `<script>.log.json` as a list of events.
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -69,6 +72,7 @@ class Session:
         self.mcp_servers = mcp_servers
         self.mode = MODES[0]
         self.config = {key: values[0] for key, (_, _, values) in OPTIONS.items()}
+        self.start = ""
 
     def config_options(self) -> list[SessionConfigOptionSelect]:
         return [
@@ -153,11 +157,14 @@ class ScriptedAgent:
         self.log.add("prompt", session_id=session_id, text=text, turn=turn_index)
         turn = self.turns[turn_index] if turn_index < len(self.turns) else []
         session = self.sessions[session_id]
+        if found := re.search(r"^## Start from\n\n`([^`]+)`", text, re.MULTILINE):
+            session.start = found.group(1)
         for action in turn:
             await self._run(session_id, session, action)
         return PromptResponse(stop_reason="end_turn")
 
     async def _run(self, session_id: str, session: Session, action: dict[str, Any]) -> None:
+        action = json.loads(json.dumps(action).replace("$START", session.start))
         if "say" in action:
             await self.conn.session_update(
                 session_id,

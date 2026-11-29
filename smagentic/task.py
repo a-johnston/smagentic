@@ -6,6 +6,9 @@ from pydantic_magic import MagicModel
 
 from smagentic.util import format_exc, uuid_str
 
+SPAWN_RESULTS_KEY = "__spawn_results__"
+"""Task context key under which a step that waited on children gets their SpawnResults."""
+
 
 class Revision(BaseModel, frozen=True):
     """A VCS revision: a named branch and a commit in some source.

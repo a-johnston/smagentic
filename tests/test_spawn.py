@@ -4,9 +4,8 @@ import pytest
 
 from smagentic.actions import NextAction, StopAction
 from smagentic.context import AppContext
-from smagentic.runner import SPAWN_RESULTS_KEY
 from smagentic.store import MemoryTaskStore
-from smagentic.task import PendingTaskStep, Revision, SpawnResult, Task
+from smagentic.task import SPAWN_RESULTS_KEY, PendingTaskStep, Revision, SpawnResult, Task
 from smagentic.workflows.fsm import MethodContext, MethodState, StateMachineWorkflow, TerminalState
 from tests.helpers import runner_in_context
 

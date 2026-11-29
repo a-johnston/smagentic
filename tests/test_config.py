@@ -5,7 +5,7 @@ import yaml
 
 from smagentic.config import Config
 from smagentic.environments import Environment
-from smagentic.workflows.fsm import State, StateMachineWorkflow
+from smagentic.workflows.fsm import AgentState, StateMachineWorkflow
 
 
 class StubEnvironment(Environment, key="stub"):
@@ -43,14 +43,6 @@ class StubEnvironment(Environment, key="stub"):
         raise NotImplementedError
 
 
-class StubAgentState(State, key="stub_agent"):
-    """Stands in for AgentState (Task 12): only the fields the reference checks read."""
-
-    agent: str
-    environment: str
-    role: str | None = None
-
-
 def _write(path: Path, data: dict) -> Path:
     path.write_text(yaml.safe_dump(data))
     return path
@@ -67,8 +59,16 @@ def _config(tmp_path: Path, **overrides) -> dict:
             "state_machine:flow": {
                 "initial_state": "implement",
                 "states": {
-                    "stub_agent:implement": {"agent": "implementer", "environment": "work"},
-                    "stub_agent:review": {"agent": "reviewer", "environment": "work"},
+                    "agent:implement": {
+                        "agent": "implementer",
+                        "environment": "work",
+                        "transitions": ["review"],
+                    },
+                    "agent:review": {
+                        "agent": "reviewer",
+                        "environment": "work",
+                        "transitions": ["done"],
+                    },
                     "terminal:done": {},
                 },
             }
@@ -88,7 +88,9 @@ def test_load(tmp_path):
     assert isinstance(env, StubEnvironment)
     assert env.name == "work"
     assert env.project == tmp_path / "project"
-    assert isinstance(config.workflows["flow"], StateMachineWorkflow)
+    workflow = config.workflows["flow"]
+    assert isinstance(workflow, StateMachineWorkflow)
+    assert isinstance(workflow.states["implement"], AgentState)
 
 
 def test_project_expands_user(tmp_path):
@@ -112,7 +114,9 @@ def _flow(**states) -> dict:
     return {
         "state_machine:flow": {
             "initial_state": next(iter(states)),
-            "states": {f"stub_agent:{name}": state for name, state in states.items()},
+            "states": {
+                f"agent:{name}": {"transitions": [], **state} for name, state in states.items()
+            },
         }
     }
 
