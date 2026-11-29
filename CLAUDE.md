@@ -48,10 +48,12 @@ Python ≥3.14 (3.15 must also pass). Annotations are deferred (PEP 649).
   and session, replaces stale containers, `release_task` on stop, and `close()` keeps containers
   for the next daemon.
 - `workflows/fsm/`: `StateMachineWorkflow` plus states. `AgentState` enters its node, imports
-  start and imports, sets the `transition` and `spawn_workflow` tools, prompts with
-  `render_entry`, and re-prompts up to `MAX_HINTS` if the agent doesn't transition. The
-  `transition` tool (`control.py`) checks a clean tree and an existing branch through the
-  environment, and exports unless the branch is the unchanged start. The other states are
+  start and imports, serves `transition`, `current_state` and `spawn_workflow`, prompts with
+  `render_entry`, and re-prompts up to `MAX_HINTS` if the agent doesn't transition. Harnesses
+  read the tool list once per session, and a session can span states that share a role, so tool
+  schemas and descriptions never name states. `transition` (`control.py`) checks `to_state`, a
+  clean tree and an existing branch through the environment, and exports unless the branch is
+  the unchanged start. The other states are
   `UserState`, `MethodState` (callable gets a `MethodContext`; `land.land_latest` lands the
   latest produced revision onto the task's base) and `TerminalState`.
 - `runner.py`: `Runner`/`Worker`. It resolves children before running a step that waits on them

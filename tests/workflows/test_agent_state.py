@@ -213,6 +213,37 @@ async def test_review_sends_back_to_same_container(harness: Harness):
     assert "Document hello" in git(harness.env.project, "log", "-1", "--format=%s", final.id)
 
 
+async def test_shared_role_moves_to_a_state_with_other_transitions(harness: Harness):
+    # One conversation through two states: the tool list read at session/new must serve both.
+    work = harness.script(
+        "work",
+        [{"shell": COMMIT_HELLO}, transition("polish", "feat")],
+        [{"call": "current_state", "args": {}}, transition("done", "$START")],
+    )
+    states = {
+        "agent:draft": agent_state("implementer", ["polish"], role="work", prompt="Draft it."),
+        "agent:polish": agent_state("implementer", ["done"], role="work", prompt="Polish it."),
+        "terminal:done": {},
+    }
+
+    result = await harness.run(workflow(states, initial="draft"))
+
+    assert isinstance(result, StopAction), result
+    assert result.task.step.exception is None
+    (session,) = events(work, "new_session")
+    assert {"transition", "current_state", "spawn_workflow"} <= set(session["tools"])
+    first, second = prompts(work)
+    assert "Next states: polish" in first
+    assert "Polish it." in second  # A new state's instructions, though the conversation continues
+    assert "Next states: done" in second
+    assert "## Task" not in second
+    described = [e for e in events(work, "call") if e["tool"] == "current_state"]
+    assert len(described) == 1
+    assert not described[0]["is_error"]
+    assert "polish" in described[0]["text"]
+    assert "Next states: done" in described[0]["text"]
+
+
 async def test_fresh_reentry_gets_new_container(harness: Harness):
     implement = harness.script(
         "implement",

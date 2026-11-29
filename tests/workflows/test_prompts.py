@@ -19,6 +19,7 @@ def test_full_entry():
         start_name="host/fake-1/feat",
         start=START,
         imports=[("host/fake-3/fix", CHILD)],
+        transitions=["approve", "implement"],
         spawn_results={
             "t2": SpawnResult(
                 workflow_name="fixer", status="success", last_message="fixed", produced=CHILD
@@ -39,6 +40,8 @@ def test_full_entry():
     assert "Review the change." in text
     assert "`transition` tool exactly once" in text
     assert "commit your work on a branch" in text
+    assert "Next states: approve, implement" in text
+    assert "current_state" in text
 
 
 def test_empty_sections_omitted():

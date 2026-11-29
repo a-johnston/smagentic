@@ -19,6 +19,7 @@ from smagentic.workflows.fsm.control import (
     Placed,
     TransitionCall,
     make_spawn_tool,
+    make_state_tool,
     make_transition_tool,
 )
 from smagentic.workflows.fsm.prompts import render_entry
@@ -100,8 +101,12 @@ class AgentState(State):
                 )
                 return f"Spawned workflow {workflow_name!r} as task {child_id}"
 
+            # The same tools, schemas and descriptions in every state; only handlers differ.
             return [
                 make_transition_tool(self.transitions, placed, step.start, start_name),
+                make_state_tool(
+                    step.state_name, self.prompt, self.transitions, start_name, step.start
+                ),
                 make_spawn_tool(spawn),
             ]
 
@@ -121,8 +126,11 @@ class AgentState(State):
             start=step.start,
             imports=imports,
             spawn_results=spawn_results,
+            transitions=self.transitions,
             full=node.new_conversation,
+            instructions=node.new_conversation or node.state_name != step.state_name,
         )
+        node.state_name = step.state_name
 
         call = await self._run(node, prompt)
         finalized = step.finalize(call.message, produced=call.produced)

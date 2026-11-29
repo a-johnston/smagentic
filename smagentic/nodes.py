@@ -29,6 +29,8 @@ class Node:
     tools: ToolServer
     new_conversation: bool
     """Whether the session was opened by this entry (so the agent has no prior context)."""
+    state_name: str | None = None
+    """The workflow state the conversation was last in, kept by the agent state."""
 
     async def close(self) -> None:
         try:

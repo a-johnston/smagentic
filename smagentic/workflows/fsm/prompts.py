@@ -3,7 +3,8 @@ from smagentic.task import Revision, SpawnResult
 _INSTRUCTIONS = (
     "When you are done, commit your work on a branch so the working tree is clean, then call the"
     " `transition` tool exactly once with that branch, the next state and a message. If you"
-    " changed nothing, pass the branch you started from."
+    " changed nothing, pass the branch you started from. The `current_state` tool describes"
+    " the state you are in, if you need it again."
 )
 
 
@@ -20,10 +21,14 @@ def render_entry(
     start: Revision | None,
     imports: list[tuple[str, Revision]],
     spawn_results: dict[str, SpawnResult],
+    transitions: list[str] | None = None,
     full: bool = True,
+    instructions: bool | None = None,
 ) -> str:
     """The prompt sent when an agent node is entered. `full=False` is for a conversation that
-    continues from an earlier entry: only what is new (message, start, child results) is sent."""
+    continues from an earlier entry: only what is new (message, start, child results) is sent,
+    plus the instructions when `instructions` is set (the conversation is in a new state).
+    `instructions` defaults to `full`."""
     sections: list[tuple[str, str]] = []
     if full:
         sections.append(("Task", task_message))
@@ -43,9 +48,9 @@ def render_entry(
                 line += f"\n  {result.last_message}"
             lines.append(line)
         sections.append(("Child results", "\n".join(lines)))
-    if full:
-        instructions = (
-            f"{state_prompt.strip()}\n\n{_INSTRUCTIONS}" if state_prompt.strip() else _INSTRUCTIONS
-        )
-        sections.append(("Instructions", instructions))
+    if full if instructions is None else instructions:
+        parts = [state_prompt.strip(), _INSTRUCTIONS]
+        if transitions:
+            parts.append(f"Next states: {', '.join(transitions)}")
+        sections.append(("Instructions", "\n\n".join(part for part in parts if part)))
     return "\n\n".join(f"## {title}\n\n{body.strip()}" for title, body in sections if body.strip())

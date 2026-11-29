@@ -3,12 +3,16 @@ from typing import Any, cast
 
 import jsonschema
 import pytest
-from pydantic import ValidationError
 
 from smagentic.environments import ContainerKey, EnvironmentError
 from smagentic.nodes import Node
 from smagentic.task import Revision
-from smagentic.workflows.fsm.control import TransitionCall, make_spawn_tool, make_transition_tool
+from smagentic.workflows.fsm.control import (
+    TransitionCall,
+    make_spawn_tool,
+    make_state_tool,
+    make_transition_tool,
+)
 from tests.fakes.environment import FakeEnvironment
 from tests.fakes.git import commit_file, git
 
@@ -36,12 +40,33 @@ class ExportSpy:
         return await self._export(record, branch)
 
 
-def test_schema_lists_state_names(tmp_path):
-    tool = make_transition_tool(["review", "done"], cast(Any, None), None, None)
-    assert tool.exits
-    assert tool.parameters["properties"]["to_state"]["enum"] == ["review", "done"]
-    assert tool.parameters["required"] == ["to_state", "branch", "message"]
-    jsonschema.validate({"to_state": "done", "branch": "b", "message": "m"}, tool.parameters)
+def test_schema_is_the_same_for_every_state(tmp_path):
+    # Harnesses list tools once per session, so nothing state-specific may be in the schema.
+    review = make_transition_tool(["review", "done"], cast(Any, None), None, None)
+    approve = make_transition_tool(["approve"], cast(Any, None), None, None)
+    assert review.exits
+    assert (review.description, review.parameters) == (approve.description, approve.parameters)
+    assert review.parameters["properties"]["to_state"]["type"] == "string"
+    assert "enum" not in review.parameters["properties"]["to_state"]
+    assert review.parameters["required"] == ["to_state", "branch", "message"]
+    assert "current_state" in review.description
+    jsonschema.validate({"to_state": "done", "branch": "b", "message": "m"}, review.parameters)
+
+
+def test_current_state_tool_describes_the_state():
+    start = Revision(source="fake-1", name="feat", id="abcdef1234567890" + "0" * 24, host="x")
+    review = make_state_tool("review", "Review it.", ["implement", "approve"], "host/x", start)
+    implement = make_state_tool("implement", "", ["review"], None, None)
+    assert review.name == "current_state"
+    assert not review.exits
+    assert review.parameters["properties"] == {}
+    assert (review.description, review.parameters) == (implement.description, implement.parameters)
+    text = review.handler()
+    assert "review" in text
+    assert "Review it." in text
+    assert "implement, approve" in text
+    assert "`host/x` at abcdef123456" in text
+    assert "Next states: review" in implement.handler()
 
 
 async def test_clean_committed_branch_transitions_and_exports(fake_env, project):
@@ -77,8 +102,8 @@ async def test_missing_branch_errors(fake_env):
 
 async def test_unknown_state_errors(fake_env):
     node = await _node(fake_env)
-    tool = make_transition_tool(["review"], node, None, None)
-    with pytest.raises(ValidationError):
+    tool = make_transition_tool(["review", "approve"], node, None, None)
+    with pytest.raises(ValueError, match=r"'done'.*review, approve"):
         await tool.handler(to_state="done", branch="main", message="m")
 
 
