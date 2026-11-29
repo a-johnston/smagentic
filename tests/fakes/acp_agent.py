@@ -1,0 +1,232 @@
+"""A scripted ACP agent for tests: `acp_agent.py <script.json>`.
+
+The script is a JSON list of turns, one per prompt; each turn is a list of actions:
+
+- {"say": text}: send an agent_message_chunk
+- {"call": tool, "args": {...}, "token": optional override}: call a tool on the MCP server given
+  in session/new's mcpServers, using its URL and headers (or the overridden bearer token)
+- {"shell": cmd}: run a shell command in the session's cwd
+- {"permission": title}: ask the client for permission
+- {"exit": code}: exit the process immediately
+
+A prompt past the end of the script runs an empty turn. Turns are counted across processes using
+the log, so a restarted agent carries on with the next turn.
+
+Everything received is appended to `<script>.log.json` as a list of events.
+"""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, cast
+
+from acp import PROTOCOL_VERSION, Agent, RequestError, run_agent
+from acp.schema import (
+    AgentCapabilities,
+    AgentMessageChunk,
+    HttpMcpServer,
+    InitializeResponse,
+    McpCapabilities,
+    NewSessionResponse,
+    PermissionOption,
+    PromptResponse,
+    SessionConfigOptionSelect,
+    SessionConfigSelectOption,
+    SessionMode,
+    SessionModeState,
+    SetSessionConfigOptionResponse,
+    SetSessionModeResponse,
+    TextContentBlock,
+    ToolCallUpdate,
+)
+
+MODES = ["default", "bypassPermissions"]
+OPTIONS = {
+    "model": ("Model", "model", ["m1", "m2"]),
+    "thought_level": ("Thinking", "thought_level", ["low", "high"]),
+}
+
+
+class Log:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def read(self) -> list[dict[str, Any]]:
+        return json.loads(self.path.read_text()) if self.path.exists() else []
+
+    def add(self, event: str, **data: Any) -> None:
+        events = self.read()
+        events.append({"event": event, "pid": os.getpid(), **data})
+        self.path.write_text(json.dumps(events, indent=1))
+
+
+class Session:
+    def __init__(self, cwd: str, mcp_servers: list[Any]) -> None:
+        self.cwd = cwd
+        self.mcp_servers = mcp_servers
+        self.mode = MODES[0]
+        self.config = {key: values[0] for key, (_, _, values) in OPTIONS.items()}
+
+    def config_options(self) -> list[SessionConfigOptionSelect]:
+        return [
+            SessionConfigOptionSelect(
+                id=key,
+                name=name,
+                category=category,
+                type="select",
+                current_value=self.config[key],
+                options=[
+                    SessionConfigSelectOption(value=v, name=f"{name} {v.upper()}") for v in values
+                ],
+            )
+            for key, (name, category, values) in OPTIONS.items()
+        ]
+
+
+class ScriptedAgent:
+    def __init__(self, script: Path) -> None:
+        self.turns: list[list[dict[str, Any]]] = json.loads(script.read_text())
+        self.log = Log(script.with_name(script.name + ".log.json"))
+        self.sessions: dict[str, Session] = {}
+        self.conn: Any = None
+
+    def on_connect(self, conn: Any) -> None:
+        self.conn = conn
+
+    async def initialize(
+        self, protocol_version: int, client_capabilities=None, client_info=None, **_
+    ):
+        self.log.add(
+            "initialize",
+            protocol_version=protocol_version,
+            client_capabilities=client_capabilities.model_dump(by_alias=True, exclude_none=True)
+            if client_capabilities
+            else None,
+            client_info=client_info.name if client_info else None,
+        )
+        return InitializeResponse(
+            protocol_version=PROTOCOL_VERSION,
+            agent_capabilities=AgentCapabilities(mcp_capabilities=McpCapabilities(http=True)),
+        )
+
+    async def new_session(self, cwd: str, mcp_servers=None, **_):
+        session_id = f"session-{len(self.sessions) + 1}"
+        session = self.sessions[session_id] = Session(cwd, list(mcp_servers or []))
+        self.log.add(
+            "new_session",
+            session_id=session_id,
+            cwd=cwd,
+            mcp_servers=[
+                s.model_dump(by_alias=True, exclude_none=True) for s in session.mcp_servers
+            ],
+        )
+        return NewSessionResponse(
+            session_id=session_id,
+            modes=SessionModeState(
+                current_mode_id=session.mode,
+                available_modes=[SessionMode(id=m, name=m) for m in MODES],
+            ),
+            config_options=session.config_options(),
+        )
+
+    async def set_session_mode(self, session_id: str, mode_id: str, **_):
+        if mode_id not in MODES:
+            raise RequestError.invalid_params({"mode_id": mode_id})
+        self.sessions[session_id].mode = mode_id
+        self.log.add("set_mode", session_id=session_id, mode=mode_id)
+        return SetSessionModeResponse()
+
+    async def set_config_option(self, config_id: str, session_id: str, value, **_):
+        session = self.sessions[session_id]
+        if config_id not in OPTIONS or value not in OPTIONS[config_id][2]:
+            raise RequestError.invalid_params({"config_id": config_id, "value": value})
+        session.config[config_id] = value
+        self.log.add("set_config", session_id=session_id, config_id=config_id, value=value)
+        return SetSessionConfigOptionResponse(config_options=session.config_options())
+
+    async def prompt(self, session_id: str, prompt: list[Any], **_):
+        text = "".join(getattr(block, "text", "") for block in prompt)
+        turn_index = sum(1 for e in self.log.read() if e["event"] == "prompt")
+        self.log.add("prompt", session_id=session_id, text=text, turn=turn_index)
+        turn = self.turns[turn_index] if turn_index < len(self.turns) else []
+        session = self.sessions[session_id]
+        for action in turn:
+            await self._run(session_id, session, action)
+        return PromptResponse(stop_reason="end_turn")
+
+    async def _run(self, session_id: str, session: Session, action: dict[str, Any]) -> None:
+        if "say" in action:
+            await self.conn.session_update(
+                session_id,
+                AgentMessageChunk(
+                    session_update="agent_message_chunk",
+                    content=TextContentBlock(type="text", text=action["say"]),
+                ),
+            )
+        elif "call" in action:
+            await self._call(session, action["call"], action.get("args", {}), action.get("token"))
+        elif "shell" in action:
+            result = subprocess.run(
+                action["shell"], shell=True, cwd=session.cwd, capture_output=True, text=True
+            )
+            self.log.add(
+                "shell",
+                cmd=action["shell"],
+                code=result.returncode,
+                output=(result.stdout + result.stderr)[-2000:],
+            )
+        elif "permission" in action:
+            response = await self.conn.request_permission(
+                session_id,
+                ToolCallUpdate(tool_call_id="perm-1", title=action["permission"]),
+                [
+                    PermissionOption(option_id="no", name="Reject", kind="reject_once"),
+                    PermissionOption(option_id="yes", name="Allow", kind="allow_once"),
+                ],
+            )
+            self.log.add(
+                "permission", outcome=response.outcome.model_dump(by_alias=True, exclude_none=True)
+            )
+        elif "exit" in action:
+            sys.stdout.flush()
+            os._exit(int(action["exit"]))
+        else:
+            raise ValueError(f"unknown action {action}")
+
+    async def _call(self, session: Session, tool: str, args: dict, token: str | None) -> None:
+        # Imported here: the MCP client is slow to import and most scripts never call a tool.
+        import httpx2
+        from mcp.client import Client
+        from mcp.client.streamable_http import streamable_http_client
+
+        server = next(s for s in session.mcp_servers if isinstance(s, HttpMcpServer))
+        headers = {h.name: h.value for h in server.headers}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            async with (
+                httpx2.AsyncClient(headers=headers) as http,
+                Client(streamable_http_client(server.url, http_client=http)) as client,
+            ):
+                result = await client.call_tool(tool, args)
+            text = "".join(getattr(c, "text", "") for c in result.content)
+            self.log.add("call", tool=tool, args=args, is_error=result.is_error, text=text)
+        except Exception as exc:
+            self.log.add("call", tool=tool, args=args, is_error=True, text=_describe(exc))
+
+
+def _describe(exc: BaseException) -> str:
+    if isinstance(exc, BaseExceptionGroup):
+        return "; ".join(_describe(e) for e in exc.exceptions)
+    return f"{type(exc).__name__}: {exc}"
+
+
+async def main() -> None:
+    await run_agent(cast(Agent, ScriptedAgent(Path(sys.argv[1]))))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
