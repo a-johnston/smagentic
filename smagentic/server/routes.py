@@ -41,6 +41,14 @@ class ReplyArgs(BaseModel):
 
 
 def _continues_existing_task(existing: Task, new: Task) -> bool:
+    """Whether `new` carries on from `existing`'s step: it follows it, or finishes it by hand
+    (the pending step, finalized)."""
+    if (
+        isinstance(existing.step, PendingTaskStep)
+        and isinstance(new.step, FinalizedTaskStep)
+        and new.step.step_id == existing.step.step_id
+    ):
+        return True
     parent = new.step.maybe_previous
     while parent:
         if parent.step_id == existing.step.step_id:
@@ -89,7 +97,8 @@ async def submit_task(args: SubmitTaskArgs, ctx: ConfiguredAppContext) -> dict[s
     if isinstance(task.step, PendingTaskStep):
         await ctx.runner.submit(cast(Task[PendingTaskStep], task))
     elif isinstance(task.step, FinalizedTaskStep):
-        await ctx.store.update(StopAction(task=cast(Task[FinalizedTaskStep], task)))
+        # Through the runner, like any stop: released if successful, and its parent wakes.
+        await ctx.runner.finish(cast(Task[FinalizedTaskStep], task))
     else:
         raise HTTPException(status_code=422, detail="Cannot handle task")
     return {"task_id": task.task_id}
@@ -158,6 +167,17 @@ async def list_nodes(task_id: str, ctx: ConfiguredAppContext) -> list[ContainerR
     """The containers a task's agent nodes run in."""
     await _get_action(ctx, task_id)
     return await ctx.store.containers(task_id)
+
+
+@router.delete("/tasks/{task_id}/nodes")
+async def release_nodes(task_id: str, ctx: ConfiguredAppContext) -> dict[str, str]:
+    """Release a stopped task's containers. A task that failed or was cancelled keeps them."""
+    action = await _get_action(ctx, task_id)
+    if not isinstance(action, StopAction):
+        status = status_from_action(action)
+        raise HTTPException(status_code=409, detail=f"Task {task_id!r} is {status}")
+    await ctx.runner.release(task_id)
+    return {"task_id": task_id}
 
 
 @router.get("/workflows")

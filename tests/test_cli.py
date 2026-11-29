@@ -70,6 +70,13 @@ def test_parser_has_the_commands():
     assert parser.parse_args(["nodes", "t1"]).func is cli.handle_nodes
     args = parser.parse_args(["host", "a.yaml", "--port", "9000", "--db-path", "x.db"])
     assert args.port == 9000 and str(args.db_path) == "x.db"
+    assert parser.parse_args(["release", "t1"]).func is cli.handle_release
+
+
+def test_release_deletes_the_tasks_nodes():
+    with patch("niquests.delete", return_value=_resp({"task_id": "t"})) as mock_delete:
+        cli.handle_release(_args(task_id="t"))
+    assert mock_delete.call_args[0][0] == f"{URL}/tasks/t/nodes"
 
 
 @pytest.mark.parametrize(

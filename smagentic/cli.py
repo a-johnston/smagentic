@@ -56,6 +56,10 @@ def _post(url: str, body: str) -> Any:
     return _check(niquests.post(url, data=body, headers=JSON))
 
 
+def _delete(url: str) -> Any:
+    return _check(niquests.delete(url))
+
+
 def _get_action(url: str, task_id: str) -> Action:
     return Action.model_validate(_get(f"{url}/tasks/{task_id}"))
 
@@ -99,8 +103,14 @@ def handle_nodes(args) -> None:
     console.print(table)
     console.print(
         "[dim]For a devbox environment, look inside with `devbox attach <instance>`,"
-        " or branch off a copy with `devbox fork <instance>`.[/dim]"
+        " or branch off a copy with `devbox fork <instance>`. A task that failed or was"
+        f" cancelled keeps its containers until `smagentic release {args.task_id}`.[/dim]"
     )
+
+
+def handle_release(args) -> None:
+    _delete(f"{args.url}/tasks/{args.task_id}/nodes")
+    console.print(f"Released the containers of {args.task_id}")
 
 
 def _parse_kv(value: str) -> tuple[str, str]:
@@ -279,6 +289,10 @@ def build_parser() -> argparse.ArgumentParser:
     nodes_p = subparsers.add_parser("nodes", help="List a task's containers")
     nodes_p.add_argument("task_id", help="Task ID")
     nodes_p.set_defaults(func=handle_nodes)
+
+    release_p = subparsers.add_parser("release", help="Remove a stopped task's containers")
+    release_p.add_argument("task_id", help="Task ID")
+    release_p.set_defaults(func=handle_release)
 
     workflows_p = subparsers.add_parser("workflows", help="List workflows")
     workflows_p.set_defaults(func=handle_workflows)

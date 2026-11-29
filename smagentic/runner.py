@@ -15,7 +15,7 @@ from smagentic.context import (
     use_app_context,
 )
 from smagentic.queue import MemoryStateQueue, StateQueue
-from smagentic.task import PendingTaskStep, Revision, SpawnResult, Task
+from smagentic.task import FinalizedTaskStep, PendingTaskStep, Revision, SpawnResult, Task
 from smagentic.workflows import Workflow
 
 log = logging.getLogger(__name__)
@@ -33,19 +33,13 @@ def _apply_spawn_results(task: Task[PendingTaskStep], results: dict[str, SpawnRe
 
 
 class Worker:
-    def __init__(
-        self,
-        queue: StateQueue,
-        results: asyncio.Queue[Action | None],
-        blocked: dict[str, Task[PendingTaskStep]],
-    ):
-        self.queue = queue
-        self.results = results
-        self.blocked = blocked
+    def __init__(self, runner: Runner) -> None:
+        self.runner = runner
 
     async def run(self) -> None:
+        queue = self.runner.queue
         while True:
-            task = await self.queue.get()
+            task = await queue.get()
             if task is None:
                 break
             try:
@@ -53,22 +47,23 @@ class Worker:
             except Exception:
                 log.exception("Unhandled error processing task %s", task.task_id)
             finally:
-                await self.queue.mark_done(task)
+                await queue.mark_done(task)
 
     async def _process(self, task: Task[PendingTaskStep]) -> None:
         app_ctx = get_app_context()
+        runner = self.runner
 
         if task.step.dependencies:
             resolved = await app_ctx.store.resolve_spawns(task.step.dependencies)
             if resolved is None:
-                self.blocked[task.task_id] = task
+                runner._blocked[task.task_id] = task
                 # A child may have stopped while we were checking; if so (and nobody else
                 # re-queued us meanwhile), go round again instead of waiting forever.
                 if (
                     await app_ctx.store.resolve_spawns(task.step.dependencies) is not None
-                    and self.blocked.pop(task.task_id, None) is not None
+                    and runner._blocked.pop(task.task_id, None) is not None
                 ):
-                    await self.queue.put(task)
+                    await runner.queue.put(task)
                 return
             _apply_spawn_results(task, resolved)
 
@@ -80,22 +75,7 @@ class Worker:
             action: Action = StopAction(task=task.with_step(task.step.finalize(msg, exception=exc)))
         else:
             action = await workflow.process_step(task)
-
-        if isinstance(action, StopAction):
-            # Clean up before recording the stop, so a stopped task has no containers left.
-            await self._release(app_ctx, task.task_id)
-        await app_ctx.store.update(action)
-        await self.results.put(action)
-        if isinstance(action, NextAction):
-            await self.queue.put(action.task)
-
-    async def _release(self, app_ctx: AppContext, task_id: str) -> None:
-        try:
-            if app_ctx.nodes is not None:
-                await app_ctx.nodes.release_task(task_id)
-            await app_ctx.store.delete_containers(task_id)
-        except Exception:
-            log.exception("[%s] Failed to release the task's containers", task_id)
+        await runner.record(action)
 
 
 class Runner(MagicModel):
@@ -133,12 +113,7 @@ class Runner(MagicModel):
             self._exit_stack.enter_context(use_app_context(app_context))
         get_app_context()  # Fail early without one
         for _ in range(self.num_workers):
-            worker = Worker(
-                queue=self.queue,
-                results=self._action_queue,
-                blocked=self._blocked,
-            )
-            self._worker_tasks.append(asyncio.create_task(worker.run()))
+            self._worker_tasks.append(asyncio.create_task(Worker(self).run()))
         self._collector_task = asyncio.create_task(self._collect_results())
         return self
 
@@ -175,12 +150,6 @@ class Runner(MagicModel):
                 for blocked_id in to_requeue:
                     task = self._blocked.pop(blocked_id)
                     await self.queue.put(task)
-
-            if not isinstance(action, NextAction):
-                task_id = action.task.task_id
-                future = self._pending.pop(task_id, None)
-                if future is not None and not future.done():
-                    future.set_result(action)
 
     @overload
     def actions(self, stop_at: type[Action] | None = None) -> AsyncGenerator[AnyAction]: ...
@@ -238,6 +207,57 @@ class Runner(MagicModel):
 
         return _gen()
 
+    async def record(self, action: Action) -> None:
+        """Record an action: the one place a task's new state is stored and announced. A task
+        that stops successfully has its containers released; one that fails or is cancelled
+        keeps them, to look into or to resume in, until it is released or a rerun succeeds."""
+        app_ctx = get_app_context()
+        if isinstance(action, StopAction):
+            if action.task.step.exception is None:
+                # Before recording the stop, so a finished task has no containers left.
+                await self._release(app_ctx, action.task.task_id)
+            elif app_ctx.nodes is not None:
+                # Its sessions end (a cancelled turn may still be running); containers stay.
+                await app_ctx.nodes.close_task(action.task.task_id)
+        await app_ctx.store.update(action)
+        if not isinstance(action, NextAction):
+            # Here rather than in the collector, so a future taken after this sees the next one.
+            future = self._pending.get(action.task.task_id)
+            if future is not None and not future.done():
+                future.set_result(action)
+        await self._action_queue.put(action)
+        if isinstance(action, NextAction):
+            await self.queue.put(action.task)
+
+    async def release(self, task_id: str) -> None:
+        """Release a task's containers and forget them (for a task that has stopped)."""
+        await self._release(get_app_context(), task_id, quietly=False)
+
+    @staticmethod
+    async def _release(app_ctx: AppContext, task_id: str, *, quietly: bool = True) -> None:
+        try:
+            if app_ctx.nodes is not None:
+                await app_ctx.nodes.release_task(task_id)
+            await app_ctx.store.delete_containers(task_id)
+        except Exception:
+            if not quietly:
+                raise
+            log.exception("[%s] Failed to release the task's containers", task_id)
+
+    async def finish(self, task: Task[FinalizedTaskStep]) -> asyncio.Future[Action]:
+        """Stop a task with a step finalized elsewhere (e.g. submitted by the user), as if a
+        worker had: it is released if successful, and a parent waiting for it moves on."""
+        future = self._future(task.task_id)
+        await self.record(StopAction(task=task))
+        return future
+
+    def _future(self, task_id: str) -> asyncio.Future[Action]:
+        future = self._pending.get(task_id)
+        if future is None or future.done():
+            future = asyncio.get_running_loop().create_future()
+            self._pending[task_id] = future
+        return future
+
     async def submit(self, task: Task[PendingTaskStep]) -> asyncio.Future[Action]:
         """Queue a task's pending step, recording it in the store first so that it survives a
         restart. A step its workflow says is not to be run (one waiting for the user) is only
@@ -248,11 +268,7 @@ class Runner(MagicModel):
         future: asyncio.Future[Action] = asyncio.get_running_loop().create_future()
         self._pending[task.task_id] = future
         workflow = app_ctx.workflows.get(task.workflow_name)
-        action = workflow.submitted_action(task) if workflow else NextAction(task=task)
-        await app_ctx.store.update(action)
-        await self._action_queue.put(action)
-        if isinstance(action, NextAction):
-            await self.queue.put(task)
+        await self.record(workflow.submitted_action(task) if workflow else NextAction(task=task))
         return future
 
     async def submit_new(

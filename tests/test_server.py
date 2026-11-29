@@ -140,6 +140,76 @@ def test_post_tasks_rejects_running_task(client: TestClient):
     _poll(client, task.task_id, StopAction)
 
 
+def test_post_finalized_step_finishes_the_task_and_wakes_its_parent(tmp_path: Path):
+    conf = {
+        "workflows": {
+            **DEFAULT_CONF["workflows"],
+            "state_machine:parentwf": {
+                "initial_state": "dispatch",
+                "states": {
+                    "method:dispatch": {"fn": "tests.test_server.spawn_ask", "to_state": "done"},
+                    "terminal:done": {},
+                },
+            },
+        }
+    }
+    with TestClient(create_app([_write_config(tmp_path / "cfg.yaml", conf)])) as client:
+        parent = Task.create(workflow_name="parentwf", message="go")
+        _submit_task(client, parent)
+        child = _poll_child(client, parent.task_id)
+        waiting = _poll(client, child, PendingAction)
+        # Finish the child by hand, as one would a stuck one.
+        done = waiting.task.with_step(waiting.task.step.finalize("done by hand"))
+        assert _submit_task(client, done).status_code == 201
+        result = _poll(client, parent.task_id, StopAction)
+    assert result.task.step.exception is None
+
+
+async def spawn_ask(ctx) -> str:
+    await ctx.app.run_workflow("askwf", "child", parent_task=ctx.task, base=None)
+    return "dispatched"
+
+
+def _poll_child(client: TestClient, parent_id: str) -> str:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        for t in client.get("/tasks").json():
+            if t["parent_task_id"] == parent_id:
+                return t["task_id"]
+        time.sleep(0.05)
+    pytest.fail("no child task")
+
+
+def test_release_a_stopped_tasks_nodes(tmp_path: Path):
+    db_path = tmp_path / "tasks.db"
+    waiting = Task.create(workflow_name="askwf", message="go").map_step(
+        lambda s: s.next_step("ask")
+    )
+    broken = Task.create(workflow_name="askwf", message="go").map_step(lambda s: s.next_step("ask"))
+    failed = broken.with_step(broken.step.finalize("broke", RuntimeError("broke")))
+
+    def record(task: Task) -> ContainerRecord:
+        return ContainerRecord(
+            task_id=task.task_id,
+            environment="gone",
+            role="r",
+            instance="i",
+            harness="h",
+            workdir="/w",
+        )
+
+    pending = PendingAction(task=waiting, prompt="Which way?", transitions=["left", "right"])
+    asyncio.run(_seed(db_path, pending, records=[record(waiting)]))
+    asyncio.run(_seed(db_path, StopAction(task=failed), records=[record(failed)]))
+    with TestClient(_make_app(tmp_path, db_path)) as client:
+        # Still in use: it waits for a reply.
+        assert client.delete(f"/tasks/{waiting.task_id}/nodes").status_code == 409
+        # A failed task keeps its containers until they're released.
+        assert len(client.get(f"/tasks/{failed.task_id}/nodes").json()) == 1
+        assert client.delete(f"/tasks/{failed.task_id}/nodes").status_code == 200
+        assert client.get(f"/tasks/{failed.task_id}/nodes").json() == []
+
+
 def test_workflow_starting_at_user_state_waits(client: TestClient):
     task = Task.create(workflow_name="askwf", message="go")
     _submit_task(client, task)

@@ -155,11 +155,16 @@ class Nodes:
         if (record := await self.store.get_container(*key)) is not None:
             await _release_quietly(environment, record)
 
-    async def release_task(self, task_id: str) -> None:
-        """Close the task's sessions and tool servers and release its containers."""
+    async def close_task(self, task_id: str) -> None:
+        """Close the task's sessions and tool servers, keeping its containers: entering one of
+        its nodes again opens a new conversation in the same container."""
         for key in [k for k in self._live if k.task_id == task_id]:
             await _close_quietly(self._live.pop(key))
             self._locks.pop(key, None)
+
+    async def release_task(self, task_id: str) -> None:
+        """Close the task's sessions and tool servers and release its containers."""
+        await self.close_task(task_id)
         for record in await self.store.containers(task_id):
             environment = self.environments.get(record.environment)
             if environment is None:

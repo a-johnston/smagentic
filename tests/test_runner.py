@@ -1,5 +1,8 @@
+import asyncio
+
 from smagentic.actions import NextAction, PendingAction, StopAction
 from smagentic.runner import Runner
+from smagentic.store import ContainerRecord, MemoryTaskStore
 from smagentic.task import Task
 from smagentic.workflows.fsm import (
     MethodContext,
@@ -104,29 +107,91 @@ async def test_runner_actions_iterator():
 class FakeNodes:
     def __init__(self) -> None:
         self.released: list[str] = []
+        self.closed: list[str] = []
 
     async def release_task(self, task_id: str) -> None:
         self.released.append(task_id)
 
+    async def close_task(self, task_id: str) -> None:
+        self.closed.append(task_id)
+
+
+def _pending(workflow: StateMachineWorkflow, message: str = "go") -> Task:
+    task = Task.create(workflow.name, message)
+    return task.with_step(workflow.process_initial_step(task.step))
+
+
+def _record(task_id: str) -> ContainerRecord:
+    return ContainerRecord(
+        task_id=task_id, environment="work", role="r", instance="i", harness="h", workdir="/w"
+    )
+
+
+def _fail(ctx: MethodContext) -> str:
+    raise RuntimeError("broken")
+
 
 async def test_stop_releases_nodes_and_forgets_containers():
-    from smagentic.store import ContainerRecord, MemoryTaskStore
-
     workflow = _workflow(work=MethodState(fn=lambda ctx: "", to_state="done"), done=TerminalState())
     nodes, store = FakeNodes(), MemoryTaskStore()
     async with runner_in_context(workflow, store=store, nodes=nodes) as app_ctx:
-        task = Task.create(workflow.name, "go")
-        task = task.with_step(workflow.process_initial_step(task.step))
-        record = ContainerRecord(
-            task_id=task.task_id,
-            environment="work",
-            role="r",
-            instance="i",
-            harness="h",
-            workdir="/w",
-        )
-        await store.put_container(record)
+        task = _pending(workflow)
+        await store.put_container(_record(task.task_id))
         result = await (await app_ctx.runner.submit(task))
     assert isinstance(result, StopAction)
     assert nodes.released == [task.task_id]
     assert await store.containers(task.task_id) == []
+
+
+async def test_failed_task_keeps_its_containers_until_a_rerun_succeeds():
+    attempts: list[str] = []
+
+    def flaky(ctx: MethodContext) -> str:
+        attempts.append("x")
+        if len(attempts) == 1:
+            raise RuntimeError("broken")
+        return "fixed"
+
+    workflow = _workflow(work=MethodState(fn=flaky, to_state="done"), done=TerminalState())
+    nodes, store = FakeNodes(), MemoryTaskStore()
+    async with runner_in_context(workflow, store=store, nodes=nodes) as app_ctx:
+        task = _pending(workflow)
+        await store.put_container(_record(task.task_id))
+        failed = await (await app_ctx.runner.submit(task))
+        assert isinstance(failed, StopAction) and failed.task.step.exception
+        # Kept, to inspect and to resume in; only the sessions end.
+        assert nodes.released == []
+        assert nodes.closed == [task.task_id]
+        assert await store.containers(task.task_id) == [_record(task.task_id)]
+
+        # Rerun the failed step, as healing would; once it succeeds the containers go.
+        rerun = failed.task.with_step(failed.task.step.previous.next_step("work"))
+        result = await (await app_ctx.runner.submit(rerun))
+    assert isinstance(result, StopAction) and result.task.step.exception is None
+    assert nodes.released == [task.task_id]
+    assert await store.containers(task.task_id) == []
+
+
+async def test_release_forgets_a_failed_tasks_containers():
+    workflow = _workflow(work=MethodState(fn=_fail, to_state="done"), done=TerminalState())
+    nodes, store = FakeNodes(), MemoryTaskStore()
+    async with runner_in_context(workflow, store=store, nodes=nodes) as app_ctx:
+        task = _pending(workflow)
+        await store.put_container(_record(task.task_id))
+        await (await app_ctx.runner.submit(task))
+        await app_ctx.runner.release(task.task_id)
+    assert nodes.released == [task.task_id]
+    assert await store.containers(task.task_id) == []
+
+
+async def test_finish_records_a_stop_and_releases():
+    workflow = _workflow(ask=UserState(transitions=["done"]), done=TerminalState())
+    nodes, store = FakeNodes(), MemoryTaskStore()
+    async with runner_in_context(workflow, store=store, nodes=nodes) as app_ctx:
+        task = _pending(workflow)
+        await app_ctx.runner.submit(task)
+        future = await app_ctx.runner.finish(task.with_step(task.step.finalize("done by hand")))
+        result = await asyncio.wait_for(future, timeout=5)
+    assert isinstance(result, StopAction)
+    assert isinstance(await store.get(task.task_id), StopAction)
+    assert nodes.released == [task.task_id]

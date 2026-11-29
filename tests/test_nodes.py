@@ -151,6 +151,21 @@ async def test_release_task_releases_only_that_task(nodes, store, opener, fake_e
     assert opener.opened[1].alive
 
 
+async def test_close_task_ends_sessions_but_keeps_containers(nodes, store, opener, fake_env):
+    mine = await nodes.enter(KEY, AGENT, fresh=False)
+    other = await nodes.enter(ContainerKey("task-2", "work", "implement"), AGENT, fresh=False)
+    await nodes.close_task("task-1")
+    assert not opener.opened[0].alive
+    assert opener.opened[1].alive
+    assert not fake_env.released(mine.record)
+    assert await store.get_container(*KEY) == mine.record
+
+    again = await nodes.enter(KEY, AGENT, fresh=False)  # Back in the same container
+    assert again.record == mine.record
+    assert again.new_conversation
+    assert other.record != mine.record
+
+
 async def test_failed_session_open_closes_tool_server(store, fake_env):
     async def failing_open(command, **kwargs):
         raise RuntimeError("no agent")

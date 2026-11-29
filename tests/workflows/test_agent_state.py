@@ -421,4 +421,6 @@ async def test_agent_process_dying_mid_turn_fails_the_step(harness: Harness):
 
     assert isinstance(result, StopAction)
     assert "exited with code 3" in result.task.step.message
-    assert await harness.store.containers(result.task.task_id) == []
+    # A failed task keeps its containers, to look into or to resume in.
+    (record,) = await harness.store.containers(result.task.task_id)
+    assert harness.env.live_instances() == [record.instance]
