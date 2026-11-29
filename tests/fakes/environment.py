@@ -112,6 +112,11 @@ class FakeEnvironment(Environment, key="fake"):
             str(self._source(revision)),
             f"+{revision.name}:refs/fake/{revision.source}/{revision.name}",
         )
+        tip = await _git(self.project, "rev-parse", f"refs/fake/{revision.source}/{revision.name}")
+        if tip != revision.id:
+            raise EnvironmentError(
+                f"{revision.name} is at {tip[:12]}, not the expected {revision.id[:12]}"
+            )
         current = await _git(self.project, "symbolic-ref", "--short", "-q", "HEAD")
         if current != onto:
             raise EnvironmentError(f"host checkout is on {current!r}, not {onto!r}")

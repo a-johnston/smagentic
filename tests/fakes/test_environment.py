@@ -128,3 +128,18 @@ async def test_conflicting_land_leaves_project_clean(fake_env: FakeEnvironment, 
     assert git(project, "rev-parse", "HEAD") == before
     assert git(project, "symbolic-ref", "--short", "HEAD") == "main"
     assert git(project, "worktree", "list").count("\n") == 0
+
+
+async def test_land_refuses_a_branch_that_moved_since_the_hand_off(
+    fake_env: FakeEnvironment, project: Path
+):
+    record = await fake_env.acquire(_key(), "pi")
+    clone = Path(record.workdir)
+    git(clone, "checkout", "-q", "-b", "feat")
+    commit_file(clone, "a.txt", "a\n")
+    revision = await fake_env.export(record, "feat")
+    commit_file(clone, "unreviewed.txt", "b\n")
+    main = git(project, "rev-parse", "main")
+    with pytest.raises(EnvironmentError, match="not the expected"):
+        await fake_env.land(revision, "main")
+    assert git(project, "rev-parse", "main") == main

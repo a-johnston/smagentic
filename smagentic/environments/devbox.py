@@ -120,8 +120,17 @@ class DevboxEnvironment(Environment, key="devbox"):
     async def land(self, revision: Revision, onto: str) -> str:
         if revision.source == "host":
             raise EnvironmentError(f"{revision.name!r} is already on the host; nothing to land")
+        # Only the handed-off (reviewed) commit: refuse if the branch has moved on since.
         landed = await self._json(
-            "land", revision.source, revision.name, "--no-sync", "--onto", onto, "--json"
+            "land",
+            revision.source,
+            revision.name,
+            "--no-sync",
+            "--onto",
+            onto,
+            "--expect",
+            revision.id,
+            "--json",
         )
         return landed["rebased"]
 

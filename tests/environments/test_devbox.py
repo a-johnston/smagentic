@@ -216,7 +216,7 @@ async def test_land(env: DevboxEnvironment, devbox: Devbox):
     revision = Revision(source="devbox-purple", name="feat", id=FEAT)
     assert await env.land(revision, onto="main") == FEAT
     assert devbox.calls == [
-        ["land", "devbox-purple", "feat", "--no-sync", "--onto", "main", "--json"]
+        ["land", "devbox-purple", "feat", "--no-sync", "--onto", "main", "--expect", FEAT, "--json"]
     ]
 
 
