@@ -57,7 +57,17 @@ class AppContext:
         )
         if parent_task is not None:
             parent_task.step.spawned_task_ids.append(task_id)
+            await self._record_spawn(parent_task)
         return task_id
+
+    async def _record_spawn(self, parent_task: Task) -> None:
+        """Store the parent's running step with its new child, so that if the step is run
+        again (after a restart) it still waits for the child, rather than leaving it behind."""
+        from smagentic.actions import NextAction
+
+        stored = await self.store.get(parent_task.task_id)
+        if isinstance(stored, NextAction) and stored.task.step.step_id == parent_task.step.step_id:
+            await self.store.update(NextAction(task=parent_task))
 
     def with_workflow(self, workflow: Workflow) -> Self:
         if workflow.name in self.workflows:

@@ -164,3 +164,15 @@ async def test_user_state_waits_for_children_and_hands_their_results_on():
     (merge_task,) = seen
     assert merge_task.step.imports == [_rev("a")]
     assert list(merge_task.step.spawn_results) == [child_id]
+
+
+async def test_spawning_records_the_child_on_the_parents_stored_step():
+    # So that a step re-run after a restart still waits for (and knows about) its children.
+    store = MemoryTaskStore()
+    parent = _make_task()
+    async with runner_in_context(_child_workflow(), store=store) as app_ctx:
+        await store.update(NextAction(task=parent.model_copy(deep=True)))  # As stored on disk
+        child_id = await app_ctx.run_workflow("child", "a", parent_task=parent, base=BASE)
+        stored = await store.get(parent.task_id)
+    assert stored is not None
+    assert stored.task.step.spawned_task_ids == [child_id]

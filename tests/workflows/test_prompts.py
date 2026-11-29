@@ -69,3 +69,20 @@ def test_continuing_conversation_sends_only_whats_new():
     )
     assert _headings(text) == ["## Message", "## Start from"]
     assert "Add hello()" not in text
+
+
+def test_entry_lists_children_already_spawned_in_this_state():
+    # After a restart the step runs again; its children were recorded and still run.
+    text = render_entry(
+        "",
+        task_message="t",
+        incoming="",
+        start_name=None,
+        start=None,
+        imports=[],
+        spawn_results={},
+        spawned=["c1", "c2"],
+    )
+    assert "## Already spawned" in text
+    assert "c1, c2" in text
+    assert "don't spawn them again" in text

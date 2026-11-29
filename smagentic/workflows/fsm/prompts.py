@@ -24,11 +24,13 @@ def render_entry(
     transitions: list[str] | None = None,
     full: bool = True,
     instructions: bool | None = None,
+    spawned: list[str] | None = None,
 ) -> str:
     """The prompt sent when an agent node is entered. `full=False` is for a conversation that
     continues from an earlier entry: only what is new (message, start, child results) is sent,
     plus the instructions when `instructions` is set (the conversation is in a new state).
-    `instructions` defaults to `full`."""
+    `instructions` defaults to `full`. `spawned` lists children this step already started, when
+    it runs again (e.g. after a restart)."""
     sections: list[tuple[str, str]] = []
     if full:
         sections.append(("Task", task_message))
@@ -36,6 +38,12 @@ def render_entry(
         sections.append(("Message", incoming))
     if start is not None:
         sections.append(("Start from", f"`{start_name or start.name}` at {_short(start)}"))
+    if spawned:
+        body = (
+            f"This state was interrupted after starting child workflows {', '.join(spawned)}."
+            " They still run, and the next state gets their results; don't spawn them again."
+        )
+        sections.append(("Already spawned", body))
     if spawn_results:
         names = {revision: name for name, revision in imports}
         lines = []
