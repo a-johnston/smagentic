@@ -1,0 +1,16 @@
+[
+  {
+    "id": "devbox-pink",
+    "state": "running",
+    "project": "/Users/someone/code/other",
+    "harness": "claude",
+    "created": "2026-11-29T05:09:16Z"
+  },
+  {
+    "id": "devbox-purple",
+    "state": "running",
+    "project": "/Users/someone/code/devbox-rec",
+    "harness": "claude",
+    "created": "2026-11-29T18:04:24Z"
+  }
+]
