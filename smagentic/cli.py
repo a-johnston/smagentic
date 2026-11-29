@@ -52,7 +52,7 @@ def _get(url: str) -> Any:
     return _check(niquests.get(url))
 
 
-def _post(url: str, body: str) -> Any:
+def _post(url: str, body: str = "{}") -> Any:
     return _check(niquests.post(url, data=body, headers=JSON))
 
 
@@ -108,6 +108,11 @@ def handle_nodes(args) -> None:
     )
 
 
+def handle_cancel(args) -> None:
+    _post(f"{args.url}/tasks/{args.task_id}/cancel")
+    console.print(f"Cancelling {args.task_id}; its containers are kept")
+
+
 def handle_release(args) -> None:
     _delete(f"{args.url}/tasks/{args.task_id}/nodes")
     console.print(f"Released the containers of {args.task_id}")
@@ -118,6 +123,13 @@ def _parse_kv(value: str) -> tuple[str, str]:
         raise argparse.ArgumentTypeError(f"expected KEY=VALUE, got {value!r}")
     k, _, v = value.partition("=")
     return (k, v)
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive number, got {value!r}")
+    return number
 
 
 def _chain(step: TaskStep) -> list[TaskStep]:
@@ -226,7 +238,7 @@ def handle_host(args) -> None:
 
     from smagentic.server.app import create_app
 
-    app = create_app(args.configs, db_path=args.db_path)
+    app = create_app(args.configs, db_path=args.db_path, num_workers=args.workers)
     uvicorn.run(app, host=args.host, port=args.port)
 
 
@@ -253,6 +265,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         dest="db_path",
         help="SQLite database path (default: in-memory, lost on exit)",
+    )
+    host_p.add_argument(
+        "--workers",
+        type=_positive_int,
+        default=1,
+        help="Steps to run at once, across tasks and spawned children (default: 1)",
     )
     host_p.set_defaults(func=handle_host)
 
@@ -289,6 +307,10 @@ def build_parser() -> argparse.ArgumentParser:
     nodes_p = subparsers.add_parser("nodes", help="List a task's containers")
     nodes_p.add_argument("task_id", help="Task ID")
     nodes_p.set_defaults(func=handle_nodes)
+
+    cancel_p = subparsers.add_parser("cancel", help="Stop a task; its containers are kept")
+    cancel_p.add_argument("task_id", help="Task ID")
+    cancel_p.set_defaults(func=handle_cancel)
 
     release_p = subparsers.add_parser("release", help="Remove a stopped task's containers")
     release_p.add_argument("task_id", help="Task ID")

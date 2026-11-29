@@ -77,10 +77,14 @@ async def submit_task(args: SubmitTaskArgs, ctx: ConfiguredAppContext) -> dict[s
     workflow = ctx.workflows.get(task.workflow_name)
     if workflow is None:
         raise HTTPException(status_code=404, detail=f"Unknown workflow {task.workflow_name!r}")
-    if (existing := await ctx.store.get(task.task_id)) and not args.overwrite:
+    if existing := await ctx.store.get(task.task_id):
         if isinstance(existing, NextAction):
-            raise HTTPException(status_code=409, detail=f"Task {task.task_id!r} is running")
-        if not _continues_existing_task(existing.task, task):
+            # Even with overwrite: its step is in flight and would be recorded over this one.
+            detail = f"Task {task.task_id!r} is running"
+            if args.overwrite:
+                detail += "; cancel it first"
+            raise HTTPException(status_code=409, detail=detail)
+        if not args.overwrite and not _continues_existing_task(existing.task, task):
             raise HTTPException(status_code=409, detail=f"Task {task.task_id!r} already exists")
     if isinstance(task.step, InitialTaskStep):
         if task.base is None and (environment := _workflow_environment(workflow, ctx)):
@@ -162,6 +166,20 @@ async def reply(task_id: str, args: ReplyArgs, ctx: ConfiguredAppContext) -> dic
     return {"task_id": task_id}
 
 
+@router.post("/tasks/{task_id}/cancel")
+async def cancel(task_id: str, ctx: ConfiguredAppContext) -> dict[str, str]:
+    """Stop a running, queued or waiting task. It keeps its containers (see DELETE nodes)."""
+    action = await _get_action(ctx, task_id)
+    if isinstance(action, StopAction):
+        status = status_from_action(action)
+        raise HTTPException(status_code=409, detail=f"Task {task_id!r} is not running ({status})")
+    try:
+        await ctx.runner.cancel(task_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"task_id": task_id}
+
+
 @router.get("/tasks/{task_id}/nodes")
 async def list_nodes(task_id: str, ctx: ConfiguredAppContext) -> list[ContainerRecord]:
     """The containers a task's agent nodes run in."""
@@ -175,7 +193,9 @@ async def release_nodes(task_id: str, ctx: ConfiguredAppContext) -> dict[str, st
     action = await _get_action(ctx, task_id)
     if not isinstance(action, StopAction):
         status = status_from_action(action)
-        raise HTTPException(status_code=409, detail=f"Task {task_id!r} is {status}")
+        raise HTTPException(
+            status_code=409, detail=f"Task {task_id!r} is {status}; cancel it first"
+        )
     await ctx.runner.release(task_id)
     return {"task_id": task_id}
 

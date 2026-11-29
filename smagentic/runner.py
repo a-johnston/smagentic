@@ -2,7 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable
 from contextlib import ExitStack
-from typing import Any, Self, overload
+from typing import Any, Self, cast, overload
 
 from pydantic import Field, PrivateAttr
 from pydantic_magic import MagicModel
@@ -32,6 +32,10 @@ def _apply_spawn_results(task: Task[PendingTaskStep], results: dict[str, SpawnRe
     task.step.imports = imports
 
 
+class TaskCancelled(Exception):
+    """Recorded on the step of a task that was cancelled."""
+
+
 class Worker:
     def __init__(self, runner: Runner) -> None:
         self.runner = runner
@@ -52,6 +56,9 @@ class Worker:
     async def _process(self, task: Task[PendingTaskStep]) -> None:
         app_ctx = get_app_context()
         runner = self.runner
+        if runner._cancelled.pop(task.task_id, None) is not None:
+            await runner.record(_cancelled(task))
+            return
 
         if task.step.dependencies:
             resolved = await app_ctx.store.resolve_spawns(task.step.dependencies)
@@ -74,8 +81,27 @@ class Worker:
             log.error(msg)
             action: Action = StopAction(task=task.with_step(task.step.finalize(msg, exception=exc)))
         else:
-            action = await workflow.process_step(task)
+            action = await self._step(workflow, task)
         await runner.record(action)
+
+    async def _step(self, workflow: Workflow, task: Task[PendingTaskStep]) -> Action:
+        """Process the step in a task of its own, so that `Runner.cancel` can stop it."""
+        step = asyncio.create_task(workflow.process_step(task))
+        self.runner._running[task.task_id] = step
+        try:
+            return await step
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise  # The worker itself is being stopped.
+            return _cancelled(task)
+        finally:
+            self.runner._running.pop(task.task_id, None)
+
+
+def _cancelled(task: Task[PendingTaskStep]) -> StopAction:
+    message = f"Cancelled in {task.step.state_name!r}"
+    return StopAction(task=task.with_step(task.step.finalize(message, TaskCancelled(message))))
 
 
 class Runner(MagicModel):
@@ -88,6 +114,8 @@ class Runner(MagicModel):
     _listeners: list[asyncio.Queue[Action | None]] = PrivateAttr(default_factory=list)
     _collector_task: asyncio.Task[None] | None = PrivateAttr(default=None)
     _blocked: dict[str, Task[PendingTaskStep]] = PrivateAttr(default_factory=dict)
+    _running: dict[str, asyncio.Task[Action]] = PrivateAttr(default_factory=dict)
+    _cancelled: dict[str, None] = PrivateAttr(default_factory=dict)
     _exit_stack: ExitStack = PrivateAttr(default_factory=ExitStack)
 
     async def __aenter__(self) -> Runner:
@@ -251,6 +279,30 @@ class Runner(MagicModel):
         await self.record(StopAction(task=task))
         return future
 
+    async def cancel(self, task_id: str) -> asyncio.Future[Action]:
+        """Stop a task that is running, queued, waiting for children or waiting for the user.
+        Its step is finalized as cancelled (an error), so it keeps its containers. Raises
+        ValueError if the task is unknown or has already stopped."""
+        if (running := self._running.get(task_id)) is not None:
+            future = self._future(task_id)
+            running.cancel()
+            return future
+        if (blocked := self._blocked.pop(task_id, None)) is not None:
+            future = self._future(task_id)
+            await self.record(_cancelled(blocked))
+            return future
+        action = await get_app_context().store.get(task_id)
+        if action is None:
+            raise ValueError(f"Unknown task {task_id!r}")
+        if isinstance(action, StopAction):
+            raise ValueError(f"Task {task_id!r} is not running")
+        future = self._future(task_id)
+        if isinstance(action, NextAction):
+            self._cancelled[task_id] = None  # Queued: the worker that takes it stops it.
+        else:
+            await self.record(_cancelled(cast(Task[PendingTaskStep], action.task)))
+        return future
+
     def _future(self, task_id: str) -> asyncio.Future[Action]:
         future = self._pending.get(task_id)
         if future is None or future.done():
@@ -267,6 +319,7 @@ class Runner(MagicModel):
         app_ctx = get_app_context()
         future: asyncio.Future[Action] = asyncio.get_running_loop().create_future()
         self._pending[task.task_id] = future
+        self._cancelled.pop(task.task_id, None)
         workflow = app_ctx.workflows.get(task.workflow_name)
         await self.record(workflow.submitted_action(task) if workflow else NextAction(task=task))
         return future

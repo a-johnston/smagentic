@@ -45,7 +45,12 @@ def load_configs(config_paths: list[Path]) -> Config:
     return combined
 
 
-def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI:
+def create_app(
+    config_paths: list[Path], db_path: Path | None = None, num_workers: int = 1
+) -> FastAPI:
+    """The daemon. `num_workers` steps run at once, across tasks and spawned children."""
+    if num_workers < 1:
+        raise ValueError("num_workers must be at least 1")
     from smagentic.server import routes
 
     config = load_configs(config_paths)
@@ -55,7 +60,7 @@ def create_app(config_paths: list[Path], db_path: Path | None = None) -> FastAPI
         store: TaskStore = SqliteTaskStore(db_path) if db_path is not None else MemoryTaskStore()
         async with store:
             nodes = Nodes(store, config.environments)
-            runner = Runner()
+            runner = Runner(num_workers=num_workers)
             app_ctx = AppContext.create(
                 *config.workflows.values(),
                 runner=runner,

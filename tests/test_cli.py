@@ -70,7 +70,16 @@ def test_parser_has_the_commands():
     assert parser.parse_args(["nodes", "t1"]).func is cli.handle_nodes
     args = parser.parse_args(["host", "a.yaml", "--port", "9000", "--db-path", "x.db"])
     assert args.port == 9000 and str(args.db_path) == "x.db"
+    assert args.workers == 1
+    assert parser.parse_args(["host", "a.yaml", "--workers", "4"]).workers == 4
+    assert parser.parse_args(["cancel", "t1"]).func is cli.handle_cancel
     assert parser.parse_args(["release", "t1"]).func is cli.handle_release
+
+
+def test_cancel_posts_to_the_task():
+    with patch("niquests.post", return_value=_resp({"task_id": "t"})) as mock_post:
+        cli.handle_cancel(_args(task_id="t"))
+    assert mock_post.call_args[0][0] == f"{URL}/tasks/t/cancel"
 
 
 def test_release_deletes_the_tasks_nodes():

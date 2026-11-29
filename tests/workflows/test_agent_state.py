@@ -413,6 +413,19 @@ async def test_child_from_a_parent_branch_hands_work_box_to_box(harness: Harness
     assert git(project, "branch", "--format=%(refname:short)") == "main"
 
 
+async def test_agent_that_takes_too_long_fails_the_step(harness: Harness):
+    harness.script("implement", [{"say": "thinking"}, {"sleep": 60}])
+    harness.script("review")
+    states = dict(IMPLEMENT_REVIEW)
+    states["agent:implement"] = agent_state("implementer", ["review"], timeout=0.5)
+
+    result = await harness.run(workflow(states))
+
+    assert isinstance(result, StopAction)
+    assert "did not transition within 0.5s" in result.task.step.message
+    assert result.task.step.exception is not None
+
+
 async def test_agent_process_dying_mid_turn_fails_the_step(harness: Harness):
     harness.script("implement", [{"say": "starting"}, {"exit": 3}])
     harness.script("review")

@@ -13,6 +13,7 @@ The script is a JSON list of turns, one per prompt; each turn is a list of actio
 - {"permission": title}: ask the client for permission
 - {"auth": state}: send claude-agent-acp's `auth/status_update` notification (also sent with
   "authenticated" at session/new)
+- {"sleep": seconds}: wait, as a long turn would
 - {"exit": code}: exit the process immediately
 
 A prompt past the end of the script runs an empty turn. Turns are counted across processes using
@@ -210,6 +211,8 @@ class ScriptedAgent:
             )
         elif "auth" in action:
             await self._auth_status(action["auth"])
+        elif "sleep" in action:
+            await asyncio.sleep(float(action["sleep"]))
         elif "exit" in action:
             sys.stdout.flush()
             os._exit(int(action["exit"]))

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import ClassVar
@@ -60,6 +61,8 @@ class AgentState(State):
     """States sharing a role share a container and conversation. Defaults to the state name."""
     fresh: bool = False
     """Give every entry a new container and conversation."""
+    timeout: float | None = None
+    """Seconds an entry may take, reminders included, before the step fails. None: no limit."""
 
     def get_transitions(self) -> list[str]:
         return self.transitions
@@ -118,7 +121,12 @@ class AgentState(State):
         )
         node.state_name = step.state_name
 
-        call = await self._run(node, prompt)
+        try:
+            async with asyncio.timeout(self.timeout):
+                call = await self._run(node, prompt)
+        except TimeoutError:
+            # The failed task's sessions are closed, which ends the turn in the harness.
+            raise RuntimeError(f"agent did not transition within {self.timeout:g}s") from None
         finalized = step.finalize(call.message, produced=call.produced)
         next_task = task.with_step(finalized.next_step(call.to_state))
         return next_task.update_context(**call.context_updates)

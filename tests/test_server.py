@@ -140,6 +140,15 @@ def test_post_tasks_rejects_running_task(client: TestClient):
     _poll(client, task.task_id, StopAction)
 
 
+def test_post_tasks_overwrite_refuses_a_running_task(client: TestClient):
+    task = Task.create(workflow_name="slowwf", message="go")
+    assert _submit_task(client, task).status_code == 201
+    resp = _submit_task(client, task, overwrite=True)
+    assert resp.status_code == 409
+    assert "cancel it first" in resp.json()["detail"]
+    _poll(client, task.task_id, StopAction)
+
+
 def test_post_finalized_step_finishes_the_task_and_wakes_its_parent(tmp_path: Path):
     conf = {
         "workflows": {
@@ -180,34 +189,44 @@ def _poll_child(client: TestClient, parent_id: str) -> str:
     pytest.fail("no child task")
 
 
+def test_cancel_a_running_task(client: TestClient):
+    task = Task.create(workflow_name="slowwf", message="go")
+    _submit_task(client, task)
+    resp = client.post(f"/tasks/{task.task_id}/cancel")
+    assert resp.status_code == 200
+    action = _poll(client, task.task_id, StopAction)
+    assert "Cancelled" in action.task.step.message
+    assert client.post(f"/tasks/{task.task_id}/cancel").status_code == 409
+    assert client.post("/tasks/missing/cancel").status_code == 404
+
+
 def test_release_a_stopped_tasks_nodes(tmp_path: Path):
     db_path = tmp_path / "tasks.db"
-    waiting = Task.create(workflow_name="askwf", message="go").map_step(
-        lambda s: s.next_step("ask")
+    task = Task.create(workflow_name="askwf", message="go").map_step(lambda s: s.next_step("ask"))
+    record = ContainerRecord(
+        task_id=task.task_id, environment="gone", role="r", instance="i", harness="h", workdir="/w"
     )
-    broken = Task.create(workflow_name="askwf", message="go").map_step(lambda s: s.next_step("ask"))
-    failed = broken.with_step(broken.step.finalize("broke", RuntimeError("broke")))
-
-    def record(task: Task) -> ContainerRecord:
-        return ContainerRecord(
-            task_id=task.task_id,
-            environment="gone",
-            role="r",
-            instance="i",
-            harness="h",
-            workdir="/w",
-        )
-
-    pending = PendingAction(task=waiting, prompt="Which way?", transitions=["left", "right"])
-    asyncio.run(_seed(db_path, pending, records=[record(waiting)]))
-    asyncio.run(_seed(db_path, StopAction(task=failed), records=[record(failed)]))
+    pending = PendingAction(task=task, prompt="Which way?", transitions=["left", "right"])
+    asyncio.run(_seed(db_path, pending, records=[record]))
     with TestClient(_make_app(tmp_path, db_path)) as client:
-        # Still in use: it waits for a reply.
-        assert client.delete(f"/tasks/{waiting.task_id}/nodes").status_code == 409
-        # A failed task keeps its containers until they're released.
-        assert len(client.get(f"/tasks/{failed.task_id}/nodes").json()) == 1
-        assert client.delete(f"/tasks/{failed.task_id}/nodes").status_code == 200
-        assert client.get(f"/tasks/{failed.task_id}/nodes").json() == []
+        resp = client.delete(f"/tasks/{task.task_id}/nodes")
+        assert resp.status_code == 409  # Still in use: it waits for a reply
+        client.post(f"/tasks/{task.task_id}/cancel")
+        _poll(client, task.task_id, StopAction)
+        assert client.delete(f"/tasks/{task.task_id}/nodes").status_code == 200
+        assert client.get(f"/tasks/{task.task_id}/nodes").json() == []
+
+
+def test_create_app_runs_the_given_number_of_workers(tmp_path: Path):
+    app = create_app([_write_config(tmp_path / "cfg.yaml")], num_workers=3)
+    with TestClient(app) as client:
+        tasks = [Task.create(workflow_name="slowwf", message=str(i)) for i in range(3)]
+        start = time.monotonic()
+        for task in tasks:
+            _submit_task(client, task)
+        for task in tasks:
+            _poll(client, task.task_id, StopAction)
+    assert time.monotonic() - start < 1.2  # Three 0.5s steps at once, not one after another
 
 
 def test_workflow_starting_at_user_state_waits(client: TestClient):
