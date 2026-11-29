@@ -310,3 +310,14 @@ async def test_spawn_and_join(harness: Harness):
     assert f"branch `host/{child_import.host}`" in merge_prompt
     child_records = [e for e in events(harness.scripts["fix"], "new_session")]
     assert len(child_records) == 1
+
+
+async def test_agent_process_dying_mid_turn_fails_the_step(harness: Harness):
+    harness.script("implement", [{"say": "starting"}, {"exit": 3}])
+    harness.script("review")
+
+    result = await harness.run(workflow(IMPLEMENT_REVIEW))
+
+    assert isinstance(result, StopAction)
+    assert "exited with code 3" in result.task.step.message
+    assert await harness.store.containers(result.task.task_id) == []
