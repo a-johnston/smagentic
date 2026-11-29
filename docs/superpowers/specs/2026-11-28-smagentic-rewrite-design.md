@@ -1,6 +1,6 @@
 # smagentic rewrite: a coordinator for containerized agents
 
-Status: draft for review · 2026-11-28 · branch `rewrite`
+Status: implemented on branch `rewrite` · 2026-11-28, revised 2026-11-29 after review
 
 ## Intent
 
@@ -159,17 +159,26 @@ The interface the core needs, roughly. Exact names are the builder's:
 - **inspect**: whether the working tree is clean, and which commit a branch resolves to. smagentic checks both itself
   and never trusts the agent's claims.
   - devbox: `exec` plus `git status --porcelain` and `git rev-parse`.
-- **export** a branch from a container to the host. The result is a `Revision` in the host repo.
-  - devbox: `fetch`, which produces local branches named `<instance>/<branch>`.
-- **import** a host revision into a container, and report the name it appears under.
-  - devbox: `sync -b <host-branch>`, which appears as `host/<branch>`.
+- **export** a local branch of a container: the `Revision` naming its current commit in that container. Nothing is
+  copied. Other containers import it straight from this one's clone, which outlives the container. Only a local
+  branch can be exported (not `HEAD`, a commit or an imported name), because importers and landing name it.
+  - devbox: `git rev-parse refs/heads/<branch>` through `exec`.
+  - *(Changed during the build: the first version fetched every hand-off to the host as `<instance>/<branch>`.
+    Moving branches container to container leaves the host checkout alone until landing.)*
+- **import** a revision (another container's branch, or a host branch) into a container at exactly its commit, and
+  report the name it appears under.
+  - devbox: `sync --from <instance> -b <branch>` (appears as remote-tracking `host/<short-id>/<branch>`), or
+    `sync -b <host-branch>` (appears as `host/<branch>`), pinned to the handed-off commit if the branch moved on.
 - **land** a revision onto a host branch, failing when the host repo is dirty or the branch cannot land cleanly.
   - devbox: `land --no-sync --onto <base branch>` (see devbox changes). v1 assumes that when the land step runs, the
     host checkout has the task's base branch checked out and is clean. Otherwise the step fails with a clear message,
     and the user can fix it and approve again. Other operations don't depend on what's checked out, because smagentic
     always imports explicit refs, and a branch the node didn't change never needs exporting.
-- **release** every container of a task when the task stops.
+- **release** every container of a task when the task finishes successfully. A task that fails or is cancelled keeps
+  its containers (its sessions end), to look into or resume in, until a rerun succeeds or the user releases them.
   - devbox: `rm`. Saved state and sessions stay until `devbox cleanup`.
+- A recorded container that has gone or stopped (devbox has no `start`) is replaced: the node gets a new container set
+  up from its start revision, and its prompt says what happened.
 
 The devbox implementation calls the **devbox CLI** (subprocesses). It does not import devbox as a library, so the
 boundary stays an API. devbox gains machine-readable output where smagentic needs to parse results (see devbox
@@ -230,17 +239,20 @@ server is bound to the environment's host address and requires a **per-session b
 
 - `transition(to_state, branch, message, context_updates?)` exits the node.
   - smagentic checks that `to_state` is an allowed transition, that the working tree is **clean**, and that `branch`
-    exists. It then resolves the branch's commit and exports it.
+    is a local branch of the container. It then resolves the branch's commit and exports it.
   - Any failure comes back to the agent as a tool error, so it can commit and retry.
   - A node that changed nothing names the branch it was given.
   - The finalized step records `produced`, and the next pending step gets it as `start`.
 - `spawn_workflow(workflow_name, message, branch?)` queues a child task, as today.
   - The child's `base` is the named branch (exported first), or else the parent node's `start`.
-  - Children run after the parent node transitions. The next step waits until all of them finish.
+  - Children are queued as soon as they're spawned, and run as workers become free. The parent's next step, whatever
+    its kind (a user state too), waits until all of them finish. The children are recorded on the parent's stored step
+    when spawned, so a step re-run after a restart still waits for them, and is told not to spawn them again.
   - Each child's `SpawnResult` gains the child's final `produced` revision, alongside its status and last message.
   - *(Builder's call.)* When the children finish, the parent's next node gets every child's `produced` revision imported
     into its container, as well as its own `start`, so it can merge or compare them. The prompt lists them. A pending
-    step therefore carries `start` plus `imports: list[Revision]`.
+    step therefore carries `start` plus `imports: list[Revision]` and `spawn_results`. A user state passes both on to
+    the step after it.
 - The `enum` bug fixed in `9d6845c` (state names as values) carries over, with its regression test.
 
 ### Non-agent states
@@ -250,7 +262,7 @@ server is bound to the environment's host address and requires a **per-session b
   and returns a message. This is what the MVP's land step uses: it lands the latest `produced` revision onto the
   task's `base` branch through the environment. On failure, `error_state` (the MVP routes it back to **approve**)
   carries the error message.
-- **terminal**: as today. When a task stops, its containers are released.
+- **terminal**: as today. When a task stops successfully, its containers are released (see release).
 
 ### Runner, store, daemon and client
 
@@ -258,13 +270,20 @@ server is bound to the environment's host address and requires a **per-session b
   queued again when a child stops. The runner and its contexts make no assumption that agents are in-process. The
   global `_SESSION_CACHE` goes: ACP sessions and containers are tracked per task in a registry the daemon owns, and
   the store keeps enough to find containers again (environment instance ids per container key).
+  - The daemon runs `--workers` steps at once (default 1), across tasks and children. Every action, including a step
+    the user finalizes by hand, is recorded through one runner path, so stops always release (or keep) containers and
+    wake waiting parents.
+  - A task can be **cancelled** while running, queued, waiting for children or waiting for the user. Its step is
+    finalized as an error, so it keeps its containers. An agent state's optional `timeout` fails the step the same way.
 - **Store**: SQLite, with the last action per task (step chains embedded, as today). Migrations restart from version 1
   (no old data to keep). `MemoryTaskStore` stays for tests.
 - **Daemon** (`smagentic host`): FastAPI, as today. It owns the runner, store, ACP processes and tool servers.
-  - Routes: submit a task, list and get tasks, reply to a pending task, list and get workflows.
+  - Routes: submit a task, list and get tasks, reply to a pending task, cancel a task, list and release a task's
+    containers, list and get workflows. Routes only use the abstract `Workflow` (`apply_reply`, `environment_names`),
+    never state machine internals.
   - The `/permissions` routes go.
-- **CLI client**: short-lived. `run` (submit and follow), `tasks`, `task`, `reply`, `workflows`, plus a way to show a
-  node's container and session so the user can `devbox fork` or inspect it.
+- **CLI client**: short-lived. `run` (submit and follow), `tasks`, `task`, `reply`, `cancel`, `nodes` (a task's
+  containers, so the user can `devbox fork` or inspect them), `release`, `workflows`.
 - **Daemon restart**: tasks resume from the store. Running steps are queued again. Agent nodes are entered again in
   their existing containers, with the working tree intact, but start a **new** ACP conversation that is re-sent the
   step's prompt and incoming message. Resuming the old conversation (ACP `session/load`) is a later improvement.

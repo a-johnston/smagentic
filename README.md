@@ -64,24 +64,36 @@ workflows:
   the values it does offer.
 - Agent states with the same `role` (by default, the state name) share a container and conversation within a task. Set
   `fresh: true` to start each entry anew.
+- `timeout: SECONDS` on an agent state fails the step if the agent hasn't transitioned by then (no limit by default).
+- An agent hands work on with `transition(branch=…)`, which must name a local branch with its work committed, or the
+  unchanged branch it started from.
+- A step after `spawn_workflow` calls, a user state included, waits for all the children and gets their results and
+  branches.
 - Agents run without permission prompts. The container is the boundary.
 - Configs can `include` other files and import `modules` (for custom state or environment types).
 
 ## CLI
 
 ```bash
-smagentic host CONFIG... [--host H] [--port P] [--db-path tasks.db]
+smagentic host CONFIG... [--host H] [--port P] [--db-path tasks.db] [--workers N]
 smagentic run WORKFLOW MESSAGE [--context KEY=VALUE] [--follow]
 smagentic tasks
 smagentic task TASK_ID
 smagentic reply TASK_ID [MESSAGE] [--transition STATE]   # interactive without a message
+smagentic cancel TASK_ID                                 # stop a running or waiting task
 smagentic nodes TASK_ID
+smagentic release TASK_ID                                # remove a stopped task's containers
 smagentic workflows
 smagentic workflow NAME
 ```
 
 Client commands take `--url`, or use `$SMAGENTIC_URL`, or `http://localhost:8000`. The daemon has no authentication;
-bind it to localhost.
+bind it to localhost. (If agents in containers could reach it, they could answer their own user gates.)
+
+`--workers` is how many steps run at once, across tasks and spawned children (default 1: one at a time).
 
 The daemon keeps containers across restarts (with `--db-path`), so a task picks up where it was. Sessions start a new
-conversation in the same container. A task's containers are removed once it stops.
+conversation in the same container. A task's containers are removed once it finishes successfully. A task that fails
+or is cancelled keeps them, so you can look inside (`smagentic nodes`) or resubmit it from a good step. They go when a
+rerun succeeds, or with `smagentic release`. If a container has gone or stopped (for example after a reboot), the node
+gets a new one set up from its start branch, and its prompt says so. Anything it hadn't handed off is lost.
