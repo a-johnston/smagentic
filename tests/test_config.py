@@ -2,12 +2,10 @@ from pathlib import Path
 
 import pytest
 import yaml
-from pydantic import BaseModel
 
-from smagentic.actions import Action
 from smagentic.config import Config
 from smagentic.environments import Environment
-from smagentic.task import InitialTaskStep, PendingTaskStep, Task
+from smagentic.workflows.fsm import State, StateMachineWorkflow
 
 
 class StubEnvironment(Environment, key="stub"):
@@ -45,24 +43,12 @@ class StubEnvironment(Environment, key="stub"):
         raise NotImplementedError
 
 
-class StubState(BaseModel):
-    agent: str | None = None
-    environment: str | None = None
+class StubAgentState(State, key="stub_agent"):
+    """Stands in for AgentState (Task 12): only the fields the reference checks read."""
+
+    agent: str
+    environment: str
     role: str | None = None
-
-
-# Replaced by StateMachineWorkflow once it exists (Task 8).
-from smagentic.workflows import Workflow  # noqa: E402
-
-
-class StubWorkflow(Workflow, key="stub"):
-    states: dict[str, StubState]
-
-    def process_initial_step(self, step: InitialTaskStep) -> PendingTaskStep:
-        return step.next_step(next(iter(self.states)))
-
-    async def process_step(self, task: Task[PendingTaskStep]) -> Action:
-        raise NotImplementedError
 
 
 def _write(path: Path, data: dict) -> Path:
@@ -78,12 +64,13 @@ def _config(tmp_path: Path, **overrides) -> dict:
         },
         "environments": {"stub:work": {"project": str(tmp_path / "project")}},
         "workflows": {
-            "stub:flow": {
+            "state_machine:flow": {
+                "initial_state": "implement",
                 "states": {
-                    "implement": {"agent": "implementer", "environment": "work"},
-                    "review": {"agent": "reviewer", "environment": "work"},
-                    "done": {},
-                }
+                    "stub_agent:implement": {"agent": "implementer", "environment": "work"},
+                    "stub_agent:review": {"agent": "reviewer", "environment": "work"},
+                    "terminal:done": {},
+                },
             }
         },
     }
@@ -101,7 +88,7 @@ def test_load(tmp_path):
     assert isinstance(env, StubEnvironment)
     assert env.name == "work"
     assert env.project == tmp_path / "project"
-    assert isinstance(config.workflows["flow"], StubWorkflow)
+    assert isinstance(config.workflows["flow"], StateMachineWorkflow)
 
 
 def test_project_expands_user(tmp_path):
@@ -122,7 +109,12 @@ def test_includes_merge(tmp_path):
 
 
 def _flow(**states) -> dict:
-    return {"stub:flow": {"states": states}}
+    return {
+        "state_machine:flow": {
+            "initial_state": next(iter(states)),
+            "states": {f"stub_agent:{name}": state for name, state in states.items()},
+        }
+    }
 
 
 @pytest.mark.parametrize(
