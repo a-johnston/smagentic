@@ -154,18 +154,28 @@ def verify(branch: str) -> str:
 
 async def test_export_names_the_commit_in_the_container(env: DevboxEnvironment, devbox: Devbox):
     # Nothing is copied to the host: the next node imports it from this container's clone.
-    devbox.respond(verify("feat"), stdout=FEAT + "\n")
+    devbox.respond(verify("refs/heads/feat"), stdout=FEAT + "\n")
     revision = await env.export(RECORD, "feat")
     assert devbox.calls == [
-        ["exec", "devbox-purple", "--", "git", "rev-parse", "--verify", "feat^{commit}"]
+        ["exec", "devbox-purple", "--", "git", "rev-parse", "--verify", "refs/heads/feat^{commit}"]
     ]
     assert revision == Revision(source="devbox-purple", name="feat", id=FEAT)
 
 
 async def test_export_of_unknown_branch_raises(env: DevboxEnvironment, devbox: Devbox):
-    devbox.respond(verify("nope"), stderr="fatal: Needed a single revision\n", exit=128)
-    with pytest.raises(EnvironmentError, match="nope"):
+    devbox.respond(verify("refs/heads/nope"), stderr="fatal: Needed a single revision\n", exit=128)
+    with pytest.raises(EnvironmentError, match="no branch 'nope'"):
         await env.export(RECORD, "nope")
+
+
+@pytest.mark.parametrize("name", ["HEAD", "-b", "feat~1", "a b", ""])
+async def test_export_refuses_what_is_not_a_branch_name(
+    env: DevboxEnvironment, devbox: Devbox, name: str
+):
+    # Only a local branch can be handed off: a later `devbox sync -b` or `land` names it.
+    with pytest.raises(EnvironmentError, match="not a branch name"):
+        await env.export(RECORD, name)
+    assert devbox.calls == []
 
 
 async def test_import_from_another_container(env: DevboxEnvironment, devbox: Devbox):

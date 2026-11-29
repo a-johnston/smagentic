@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic import PrivateAttr
 
 from smagentic.environments import ContainerKey, Environment, EnvironmentError
+from smagentic.environments.git import check_branch_name
 from smagentic.store import ContainerRecord
 from smagentic.task import Revision
 
@@ -82,18 +83,28 @@ class FakeEnvironment(Environment, key="fake"):
         return self.project if revision.source == "host" else self.root / revision.source
 
     async def export(self, record: ContainerRecord, branch: str) -> Revision:
-        return Revision(source=record.instance, name=branch, id=await self.resolve(record, branch))
+        check_branch_name(branch)
+        try:
+            commit = await self.resolve(record, f"refs/heads/{branch}")
+        except EnvironmentError:
+            raise EnvironmentError(f"no branch {branch!r} in {record.instance}") from None
+        return Revision(source=record.instance, name=branch, id=commit)
 
     async def import_revision(self, record: ContainerRecord, revision: Revision) -> str:
-        # Like devbox sync --from: straight from the source's clone, pinned to the handed-off commit.
+        # Like devbox sync (--from): a remote-tracking `host/...` name, straight from the source's
+        # clone, pinned to the handed-off commit.
         where = "" if revision.source == "host" else f"{revision.source}/"
         name = f"host/{where}{revision.name}"
         clone = self._clone(record)
         await _git(
-            clone, "fetch", "-q", str(self._source(revision)), f"+{revision.name}:refs/heads/{name}"
+            clone,
+            "fetch",
+            "-q",
+            str(self._source(revision)),
+            f"+refs/heads/{revision.name}:refs/remotes/{name}",
         )
         try:
-            await _git(clone, "update-ref", f"refs/heads/{name}", revision.id)
+            await _git(clone, "update-ref", f"refs/remotes/{name}", revision.id)
         except EnvironmentError as exc:
             raise EnvironmentError(
                 f"commit {revision.id[:12]} of {revision.name!r} from {revision.source} is no"

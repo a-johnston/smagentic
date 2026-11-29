@@ -179,6 +179,25 @@ async def test_failed_transition_is_reported_to_the_agent(harness: Harness):
     assert prompts(implement)[1] == HINT
 
 
+async def test_handing_off_what_is_not_a_local_branch_is_refused(harness: Harness):
+    implement = harness.script(
+        "implement",
+        [{"shell": COMMIT_HELLO}, transition("review", "HEAD")],
+        [transition("review", "feat")],
+    )
+    harness.script("review", [transition("done")])
+
+    result = await harness.run(workflow(IMPLEMENT_REVIEW))
+
+    assert isinstance(result, StopAction), result
+    assert result.task.step.exception is None
+    first, second = events(implement, "call")
+    assert first["is_error"] and "not a branch name" in first["text"]
+    assert not second["is_error"]
+    produced = result.task.latest_produced()
+    assert produced is not None and produced.name == "feat"
+
+
 async def test_review_sends_back_to_same_container(harness: Harness):
     implement = harness.script(
         "implement",
@@ -368,7 +387,7 @@ async def test_child_from_a_parent_branch_hands_work_box_to_box(harness: Harness
         ],
     )
     merge = harness.script(
-        "merge", [{"shell": "git log --format=%s --branches='host/*/fix'"}, transition("done")]
+        "merge", [{"shell": "git log --format=%s --remotes='host/*/fix'"}, transition("done")]
     )
     parent = workflow(
         {

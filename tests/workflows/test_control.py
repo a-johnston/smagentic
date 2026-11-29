@@ -156,3 +156,16 @@ async def test_spawn_tool_passes_arguments():
     assert await tool.handler(workflow_name="child", message="go") == "spawned task-9"
     await tool.handler(workflow_name="child", message="go", branch="feat")
     assert calls == [("child", "go", None), ("child", "go", "feat")]
+
+
+async def test_an_imported_name_other_than_the_start_is_not_handed_off(fake_env, project):
+    # Imports are remote-tracking names; only the unchanged start may be passed back as is.
+    source = await _node(fake_env, "child")
+    git(Path(source.record.workdir), "checkout", "-q", "-b", "fix")
+    commit_file(Path(source.record.workdir), "fix.txt", "fixed\n")
+    child = await fake_env.export(source.record, "fix")
+    node = await _node(fake_env)
+    imported = await fake_env.import_revision(node.record, child)
+    tool = make_transition_tool(["done"], node, await fake_env.base(), "host/main")
+    with pytest.raises(EnvironmentError, match="no branch"):
+        await tool.handler(to_state="done", branch=imported, message="merged")

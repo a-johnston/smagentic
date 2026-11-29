@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import PrivateAttr
 
 from smagentic.environments.environment import ContainerKey, Environment, EnvironmentError
+from smagentic.environments.git import check_branch_name
 from smagentic.store import ContainerRecord
 from smagentic.task import Revision
 
@@ -95,8 +96,16 @@ class DevboxEnvironment(Environment, key="devbox"):
         return out.strip()
 
     async def export(self, record: ContainerRecord, branch: str) -> Revision:
+        # Only a local branch: importers and landing name it (`sync --from … -b`, `land`).
+        check_branch_name(branch)
+        try:
+            commit = await self.resolve(record, f"refs/heads/{branch}")
+        except EnvironmentError:
+            raise EnvironmentError(
+                f"no branch {branch!r} in {record.instance}; commit on a branch of your own"
+                " (git switch -c <name>) and pass that name"
+            ) from None
         # Nothing to copy yet: an importer reads it from this instance's clone (sync --from).
-        commit = await self.resolve(record, branch)
         return Revision(source=record.instance, name=branch, id=commit)
 
     async def import_revision(self, record: ContainerRecord, revision: Revision) -> str:
