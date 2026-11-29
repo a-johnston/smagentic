@@ -41,11 +41,10 @@ class StateMachineWorkflow(Workflow):
 
         if isinstance(next_task.step, FinalizedTaskStep):
             return StopAction(task=next_task.cast(FinalizedTaskStep))
-        next_state = self.states[next_task.step.state_name]
-        if isinstance(next_state, UserState):
-            return PendingAction(
-                task=next_task.cast(PendingTaskStep),
-                prompt=next_state.prompt,
-                transitions=next_state.transitions,
-            )
-        return NextAction(task=next_task.cast(PendingTaskStep))
+        return self.submitted_action(next_task.cast(PendingTaskStep))
+
+    def submitted_action(self, task: Task[PendingTaskStep]) -> Action:
+        state = self.states.get(task.step.state_name)
+        if isinstance(state, UserState):
+            return PendingAction(task=task, prompt=state.prompt, transitions=state.transitions)
+        return NextAction(task=task)

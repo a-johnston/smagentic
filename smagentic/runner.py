@@ -50,7 +50,7 @@ class Worker:
                 break
             try:
                 await self._process(task)
-            except BaseException:
+            except Exception:
                 log.exception("Unhandled error processing task %s", task.task_id)
             finally:
                 await self.queue.mark_done(task)
@@ -81,9 +81,10 @@ class Worker:
         else:
             action = await workflow.process_step(task)
 
-        await app_ctx.store.update(action)
         if isinstance(action, StopAction):
+            # Clean up before recording the stop, so a stopped task has no containers left.
             await self._release(app_ctx, task.task_id)
+        await app_ctx.store.update(action)
         await self.results.put(action)
         if isinstance(action, NextAction):
             await self.queue.put(action.task)
@@ -115,6 +116,10 @@ class Runner(MagicModel):
     async def __aexit__(self, *_: Any) -> None:
         await self.stop()
 
+    async def resume(self, task: Task[PendingTaskStep]) -> None:
+        """Queue a stored pending step again (e.g. after a restart) without re-recording it."""
+        await self.queue.put(task)
+
     @property
     def started(self) -> bool:
         return len(self._worker_tasks) > 0
@@ -137,8 +142,13 @@ class Runner(MagicModel):
         self._collector_task = asyncio.create_task(self._collect_results())
         return self
 
-    async def stop(self) -> None:
+    async def stop(self, *, cancel: bool = False) -> None:
+        """Stop the workers. By default each finishes the step it is on; with `cancel`, steps in
+        flight are abandoned (they stay queued in the store, to be re-run on restart)."""
         await self.queue.shutdown()
+        if cancel:
+            for worker_task in self._worker_tasks:
+                worker_task.cancel()
         await asyncio.gather(*self._worker_tasks, return_exceptions=True)
         await self._action_queue.put(None)
         if self._collector_task:
@@ -229,12 +239,20 @@ class Runner(MagicModel):
         return _gen()
 
     async def submit(self, task: Task[PendingTaskStep]) -> asyncio.Future[Action]:
+        """Queue a task's pending step, recording it in the store first so that it survives a
+        restart. A step its workflow says is not to be run (one waiting for the user) is only
+        recorded. Returns a future for the task's next non-NextAction action."""
         if not self.started:
             raise ValueError("Runner not started")
+        app_ctx = get_app_context()
         future: asyncio.Future[Action] = asyncio.get_running_loop().create_future()
         self._pending[task.task_id] = future
-        await self._action_queue.put(NextAction(task=task))
-        await self.queue.put(task)
+        workflow = app_ctx.workflows.get(task.workflow_name)
+        action = workflow.submitted_action(task) if workflow else NextAction(task=task)
+        await app_ctx.store.update(action)
+        await self._action_queue.put(action)
+        if isinstance(action, NextAction):
+            await self.queue.put(task)
         return future
 
     async def submit_new(

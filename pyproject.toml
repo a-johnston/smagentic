@@ -16,6 +16,9 @@ dependencies = [
     "uvicorn[standard]>=0.55",
 ]
 
+[project.scripts]
+smagentic = "smagentic.cli:main"
+
 [tool.uv]
 package = true
 
