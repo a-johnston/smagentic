@@ -92,8 +92,8 @@ class Nodes:
             if record.harness == agent.harness and await environment.is_alive(record):
                 return record
             log.info("Replacing container %s for %s", record.instance, key)
-            if record.harness != agent.harness:
-                await _release_quietly(environment, record)
+            # Release even when it looks gone: a stopped container would otherwise be left behind.
+            await _release_quietly(environment, record)
         record = await environment.acquire(key, agent.harness)
         await self.store.put_container(record)
         return record
@@ -169,5 +169,5 @@ async def _close_quietly(node: Node) -> None:
 async def _release_quietly(environment: Environment, record: ContainerRecord) -> None:
     try:
         await environment.release(record)
-    except Exception:
-        log.exception("Error releasing container %s", record.instance)
+    except Exception as exc:
+        log.warning("Could not release container %s: %s", record.instance, exc)

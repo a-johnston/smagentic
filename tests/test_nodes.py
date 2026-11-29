@@ -103,6 +103,27 @@ async def test_container_removed_behind_our_back_is_replaced(store, fake_env, op
     assert await store.get_container(*KEY) == second.record
 
 
+async def test_stopped_container_is_released_when_replaced(store, fake_env, opener, monkeypatch):
+    first_nodes = Nodes(store, {"work": fake_env}, open_session=opener)
+    first = await first_nodes.enter(KEY, AGENT, fresh=False)
+    await first_nodes.close()
+
+    # Still there but not usable (e.g. a devbox container stopped by a host reboot).
+    stopped = first.record.instance
+
+    async def is_alive(record):
+        return record.instance != stopped
+
+    monkeypatch.setattr(type(fake_env), "is_alive", lambda self, record: is_alive(record))
+    second_nodes = Nodes(store, {"work": fake_env}, open_session=opener)
+    try:
+        second = await second_nodes.enter(KEY, AGENT, fresh=False)
+    finally:
+        await second_nodes.close()
+    assert second.record.instance != stopped
+    assert not Path(first.record.workdir).exists()
+
+
 async def test_dead_session_is_reopened(nodes, opener):
     first = await nodes.enter(KEY, AGENT, fresh=False)
     opener.opened[0].alive = False
