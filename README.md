@@ -12,17 +12,17 @@ the workflow they're running in.
 Requires [devbox](https://github.com/a-johnston/devbox) on `PATH` with whichever harnesses are to be used already logged in.
 
 ```bash
-uv sync
-PROJECT=~/code/myproject uv run smagentic host examples/implement_review_approve.yaml --db-path tasks.db
+uv tool install .
+PROJECT=~/code/myproject smagentic host examples/implement_review_approve.yaml --db-path tasks.db
 ```
 
 In another terminal:
 
 ```bash
-uv run smagentic run implement_review_approve "Add a hello() function to hello.py" --follow
+smagentic run implement_review_approve "Add a hello() function to hello.py" --follow
 # the implementer (Pi) works, the reviewer (Claude) reviews; the task waits at "approve"
-uv run smagentic nodes TASK_ID                 # the task's containers, to `devbox attach` or `devbox review`
-uv run smagentic reply TASK_ID --transition land
+smagentic nodes TASK_ID                 # the task's containers, to `devbox attach` or `devbox review`
+smagentic reply TASK_ID --transition land
 ```
 
 ## Configuration
